@@ -22,10 +22,11 @@ This is how the shared setup in `~/.agents/` gets better. Lessons that stay in a
 4. **Place** each remaining lesson in the narrowest place that would have prevented it, in this order:
    1. a deterministic check: a rule in `~/.agents/modules/guard/rules.json`, or a row in the checks table of `~/.agents/modules/verify/verify`;
    2. a skill in a module's `skills/` folder (a new one needs a `links` entry in that module's `module.json`, then `~/.agents/setup apply`);
-   3. a role in `~/.agents/modules/roles/claude-pinned/` and its twin in `~/.agents/modules/roles/codex/`;
-   4. `~/.agents/modules/agreement/AGENTS.md`, as the last resort.
+   3. a role in `~/.agents/modules/roles/claude-pinned/` and its twin in `~/.agents/modules/roles/codex/` (then `~/.agents/setup apply`, which rebuilds the single-model copy);
+   4. a tool's own file, when the lesson holds in one tool only or names a model: `~/.agents/modules/agreement/CLAUDE.md`, the worker sheets in `~/.agents/modules/advisor/`, the model sheets in `~/.agents/modules/pstack/`;
+   5. `~/.agents/modules/agreement/AGENTS.md`, as the last resort. It names no model and no rule that holds in one tool only.
    Where pstack is installed, `pstack:correct` is the tool for making a repeated mistake impossible inside one repository.
-5. **Limit the change.** At most three changes per retro. Edit an existing rule before you add a new one. For every line you add to `AGENTS.md`, find a line to remove: it is loaded into every session and stays under 120 lines.
+5. **Limit the change.** At most three changes per retro. Edit an existing rule before you add a new one. For every line you add to `AGENTS.md`, find a line to remove: it is loaded into every session and stays within 120 lines.
 6. **Prune.** Delete any rule or lesson that a check now enforces or that is no longer true. Check before you delete; do not go by memory.
 7. **Move the handled lines.** Each handled Inbox line moves to the Promoted section as one line: `date · lesson → where it went`. Keep only the latest 20 lines there. A dropped lesson goes there too, with `dropped` and the reason.
 8. **Check.** Run `~/.agents/setup check`. Fix what it reports.

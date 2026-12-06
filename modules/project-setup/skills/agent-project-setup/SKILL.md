@@ -1,6 +1,6 @@
 ---
 name: agent-project-setup
-description: Give a project its own agent layer on top of the shared setup - its rules, a guide per area, its checks and its guard rules. Use when the user asks to set up a project for agents, when a project is worked on often and has no AGENTS.md, or when the same project-specific correction has come up twice.
+description: Give a project its own agent layer on top of the shared setup - its rules, a guide per area, its checks and its guard rules. Use when the user asks to set up a project for agents. Offer it, and wait for a yes, when a project is worked on often and has no AGENTS.md, or when the same project-specific correction has come up twice.
 ---
 
 # Project setup
@@ -50,6 +50,7 @@ Do not copy the shared agreement's steps, roles or general rules into the projec
 
 ## Rules for this skill
 
+- This skill writes files into the project. Run it only when the user asked for it or said yes to your offer.
 - The files stay in the working tree for the user to read. Never commit them unless asked.
 - Never read a secret file to learn what it holds. Its name is enough for the guard.
 - A project that already has its own `scripts/agent/` guard, stop gate or verify script keeps them; the shared ones step aside. Add to what is there instead of replacing it.

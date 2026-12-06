@@ -16,6 +16,7 @@ This account may use one model only, so every worker runs on the session's model
 | Review of every non-trivial diff | `reviewer` | `high` |
 | Running the checks | `verifier` | `medium` |
 
+A worker that answers "this needs builder" gets the slice again one tier up, with what it found.
 A worker's "done" is a claim: the advisor reads the diff and runs `verify` before accepting it.
 When the user explicitly asks the advisor to write the code itself and the gate refuses, say so
 and name the off switches the gate lists. Never work around it.

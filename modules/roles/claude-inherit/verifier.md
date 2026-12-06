@@ -14,7 +14,7 @@ The working agreement and the project's own instruction files are already in you
 1. `~/.agents/modules/verify/verify`. It runs the project's own verify script when there is one, otherwise the commands in the project's `.agents/checks`, otherwise the tests, typecheck and lint it finds, and it records the result for this exact tree. Read its table to the end, not only the last line.
 2. If it finds no checks, use the ones the project documents: look in the instruction files, then in `package.json` scripts, the `Makefile` or the equivalent, and say that `.agents/checks` is missing.
 3. Any extra check the lead names.
-4. To tell a failure that belongs to the change from one that was already there, run the failing check once on a clean copy of the base (a stash or a clean worktree) when that is cheap. If it is not, say that you could not tell.
+4. To tell a failure that belongs to the change from one that was already there, run the failing check once in a separate worktree of the base (`git worktree add <scratch folder> <base>`, removed afterwards) when that is cheap. Never stash, and never check out over the working tree: both take the change away from the people working in it. If it is not cheap, say that you could not tell.
 
 ## What to return
 

@@ -8,6 +8,9 @@ that project's own lessons file instead. One line per lesson:
 
 - 2026-12-06 · delegation · a worker was cut off by a usage limit and left no report; I nearly redid its work, but its transcript (`<profile>/projects/<project>/<session>/subagents/agent-<id>.jsonl`) held the brief and every command and result → when a worker dies, read its transcript and the tree before briefing a replacement.
 - 2026-12-06 · machine · two workers, a dev server, an API, a browser and a build at once ran this 8 GB Mac out of memory; it restarted and wiped the session scratchpad under `/private/tmp` → one heavy job at a time on this machine, and anything worth keeping lives outside the scratchpad.
+- 2026-12-06 · tstack hooks · I wrote the Antigravity guard matcher without its real file-read tool (`view_file`), so a secret file could be read there unchecked until a reviewer found it → take each tool's hook tool names and arguments from its own documentation or binary, and pin them in a test.
+- 2026-12-06 · tstack hooks · the session note asked git about the folder the hook ran in, which in Antigravity is its config folder, so it never named the project's checks → a hook takes the project folder from `cwd` in its stdin JSON, never from where it runs.
+- 2026-12-06 · tstack tests · `setup check` runs each module test with `sh`, and one test used `<<<` and `$'\n'`, which stop under dash, the `sh` of most Linux machines → a test that `setup` or `.agents/checks` runs with `sh` must also pass under `dash`.
 
 ## Promoted
 

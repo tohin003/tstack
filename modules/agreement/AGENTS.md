@@ -6,13 +6,14 @@ lessons log and the plugins it wires in. To change any part of it, read `~/.agen
 first, edit the module under `~/.agents/modules/`, and finish with `~/.agents/setup check`.
 
 The source of this file is `~/.agents/modules/agreement/AGENTS.md`; each tool reads it through a
-link or an import. It loads into every session, so it stays under 120 lines. Fix a wrong line.
+link or an import. It loads into every session, so it stays within 120 lines. Fix a wrong line.
 
 ## Who wins when instructions disagree
 
 1. What the user asks for in this session.
 2. The project's own files: its `AGENTS.md` or `CLAUDE.md`, its guides, roles, skills and hooks. A
-   project rule beats this file, whether it is stricter or looser (attribution, branches, models).
+   project rule beats this file, stricter or looser (attribution, branches, commits, models), but
+   only the user loosens rules 1, 3, 4, 5 and 7 below.
 3. This file.
 4. Plugin defaults (pstack, Truthstone, ponytail and others). They shape how the work is done.
    They never loosen a rule below.
@@ -53,8 +54,8 @@ Everything else goes through these steps.
 4. **Verify.** Run `~/.agents/modules/verify/verify`: the project's own verify script, or the
    commands in its `.agents/checks`, or the checks it finds for that kind of project, recorded for
    this exact tree. Evidence is the command and the end of its output, never "it should work". If
-   a check cannot run here, say exactly what was not verified. A check that fails in code you did
-   not touch: confirm it fails the same way on the base branch, report it, and leave it alone.
+   a check cannot run here, say exactly what was not verified. A check failing in code you did not
+   touch: confirm it on the base in a separate worktree, never a stash; report it; leave it alone.
 5. **Review.** Anything beyond a trivial change gets a reviewer that has not seen the reasoning and
    reads only the diff and the plan. It reports what affects correctness, not style. At most three
    rounds; if it still disagrees, bring the disagreement to the user.
@@ -66,12 +67,11 @@ Everything else goes through these steps.
 
 ## What enforces this
 
-- **The guard** refuses what rules 1 and 2 forbid (printing or reading a secret file, a force-push,
-  a skipped git hook) and `rm -rf` of the home folder, and makes the tool ask the user before the
-  commands rule 3 names. A project adds its own commands and secret files in `.agents/guard.json`.
+- **The guard** (where the tool runs hooks) refuses what rules 1 and 2 forbid (printing or reading
+  a secret file, a force-push, a skipped git hook) and `rm -rf` of the home folder, and asks the
+  user before the commands rule 3 names. A project adds its own in `.agents/guard.json`.
 - **The stop gate** asks once when you finish with changed code that `verify` has not checked. Run
   it, or say in one line why it does not apply.
-- **The advisor gate** (Claude Code) refuses the lead's code edits past a few lines in one file.
 - **Truthstone**, where installed, holds a "done" that the recorded test results contradict and
   asks before destructive commands. Treat its hold as a failing check: fix the cause or report it.
 
@@ -80,8 +80,8 @@ Everything else goes through these steps.
 Where the pstack plugin is installed, its `poteto-mode` skill runs steps 1 to 5 for any task that is
 not small. It picks the playbook (bug fix, feature, investigation and so on) and the skills to use.
 
-- Inside a playbook, delegate the way pstack says: its own `poteto-agent`, on the model each role has
-  in `pstack-models.md`. That sheet carries the same tiers as the roles below.
+- Inside a playbook, delegate the way pstack says: its own `poteto-agent`, on the models pstack is
+  set to in this tool.
 - The rules above, the evidence standard of step 4, and steps 6 and 7 hold inside every playbook.
 - The independent review a playbook asks for is the `reviewer` role for an ordinary diff. Use
   `interrogate` or `thermos` when the design is contested or the branch is large.
@@ -92,18 +92,18 @@ not small. It picks the playbook (bug fix, feature, investigation and so on) and
 
 | Role | Model and effort | Use it for |
 |---|---|---|
-| `builder` | strongest everyday model, high (Claude: Opus) | work that crosses modules or carries risk: data and migrations, auth, payments, concurrency, public interfaces |
-| `builder-fast` | fast model, medium (Claude: Sonnet) | well-specified work inside one area: a component, tests, docs |
-| `builder-light` | small model, low (Claude: Haiku) | mechanical, fully specified edits: renames, exact changes, lint fixes, fixtures |
+| `builder` | strongest everyday model, high | work that crosses modules or carries risk: data and migrations, auth, payments, concurrency, public interfaces |
+| `builder-fast` | fast model, medium | well-specified work inside one area: a component, tests, docs |
+| `builder-light` | small model, low | mechanical, fully specified edits: renames, exact changes, lint fixes, fixtures |
 | `reviewer` | strongest everyday model, high, read-only | every non-trivial diff, in a fresh context, before it is reported as done |
 | `verifier` | fast model, medium, read-only | running the checks and bringing back evidence when the lead's context should stay clean |
 
 - Where the tool has worker subagents, the lead gives each slice to the cheapest worker that can do
   it well and writes only a few lines itself. Two workers never edit the same file.
 - The lead reads the diff itself before accepting it. A worker's "done" is a claim, not a result.
-- Claude Code: the roles are subagents in each profile's `agents/` folder; the worker sheet sets
-  model and effort. Codex: `builder`, `reviewer` and `verifier` in `$CODEX_HOME/agents/`, on the
-  session's own model. Any other tool: play the roles in turn; give the reviewer a fresh session.
+- Codex: `builder`, `reviewer` and `verifier` in `$CODEX_HOME/agents/`, on the session's own model.
+  A tool without subagents: play the roles in turn; for review, ask the user to open a fresh
+  session on the diff, and if they do not, review it yourself and say it was not independent.
 
 ## Getting better
 
@@ -115,6 +115,6 @@ not small. It picks the playbook (bug fix, feature, investigation and so on) and
 - **Promote lessons with the `agent-retro` skill** at the end of a long session or when the inbox
   holds five or more. Each lesson goes to the narrowest place that would have prevented it: a guard
   rule or a check first, then a skill, then a guide, and this file last.
-- **A project worked on often gets its own layer.** The `agent-project-setup` skill writes it: the
-  project's rules and area guides, its checks in `.agents/checks`, its guard rules in
-  `.agents/guard.json`.
+- **A project worked on often gets its own layer, when the user agrees.** The `agent-project-setup`
+  skill writes it: the project's rules and area guides, its checks in `.agents/checks`, its guard
+  rules in `.agents/guard.json`.
