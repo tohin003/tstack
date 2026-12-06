@@ -1,0 +1,1 @@
+modules/agreement/AGENTS.md

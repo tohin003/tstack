@@ -1,5 +1,6 @@
 {
   "description": "The lessons log every account shares, a session-start reminder, and the agent-retro skill.",
+  "test": "test.sh",
   "targets": {
     "claude": {
       "hooks": [
@@ -21,6 +22,38 @@
         {
           "event": "SessionStart",
           "run": "session-note.sh",
+          "timeout": 10
+        }
+      ],
+      "links": [
+        {
+          "from": "skills/agent-retro",
+          "to": "skills/agent-retro"
+        }
+      ]
+    },
+    "gemini": {
+      "hooks": [
+        {
+          "event": "SessionStart",
+          "run": "session-note.sh",
+          "args": "--gemini",
+          "timeout": 10
+        }
+      ],
+      "links": [
+        {
+          "from": "skills/agent-retro",
+          "to": "skills/agent-retro"
+        }
+      ]
+    },
+    "antigravity": {
+      "hooks": [
+        {
+          "event": "SessionStart",
+          "run": "session-note.sh",
+          "args": "--agy",
           "timeout": 10
         }
       ]

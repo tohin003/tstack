@@ -6,7 +6,7 @@
       "hooks": [
         {
           "event": "PreToolUse",
-          "matcher": "Bash",
+          "matcher": "Bash|Read",
           "run": "guard.py",
           "timeout": 10
         }
@@ -21,6 +21,28 @@
           "args": "--codex",
           "timeout": 10,
           "status": "Checking the command against the working agreement"
+        }
+      ]
+    },
+    "gemini": {
+      "hooks": [
+        {
+          "event": "BeforeTool",
+          "matcher": "^(run_shell_command|read_file)$",
+          "run": "guard.py",
+          "args": "--gemini",
+          "timeout": 10
+        }
+      ]
+    },
+    "antigravity": {
+      "hooks": [
+        {
+          "event": "PreToolUse",
+          "matcher": "^(run_command|read_file)$",
+          "run": "guard.py",
+          "args": "--agy",
+          "timeout": 10
         }
       ]
     }

@@ -29,6 +29,38 @@
           "timeout": 15
         }
       ]
+    },
+    "gemini": {
+      "hooks": [
+        {
+          "event": "SessionStart",
+          "run": "session-note.sh",
+          "args": "--gemini",
+          "timeout": 10
+        },
+        {
+          "event": "AfterAgent",
+          "run": "stop-gate.py",
+          "args": "--gemini",
+          "timeout": 15
+        }
+      ]
+    },
+    "antigravity": {
+      "hooks": [
+        {
+          "event": "SessionStart",
+          "run": "session-note.sh",
+          "args": "--agy",
+          "timeout": 10
+        },
+        {
+          "event": "Stop",
+          "run": "stop-gate.py",
+          "args": "--agy",
+          "timeout": 15
+        }
+      ]
     }
   }
 }

@@ -71,7 +71,7 @@ for root, dirs, files in os.walk(H):
                 for g in groups:
                     for h in g["hooks"]:
                         out.append("hook %s %s %s %s" % (rel, ev, g.get("matcher", "-"), h["command"]))
-            for v in d.get("claudeMdExcludes", []):
+            for v in d.get("claudeMdExcludes", []) + d.get("context", {}).get("fileName", []):
                 out.append("list %s %s" % (rel, v))
             for k, v in d.get("enabledPlugins", {}).items():
                 out.append("plugin %s %s %s" % (rel, k, v))
@@ -87,9 +87,10 @@ for root, dirs, files in os.walk(H):
                 elif head.startswith("[plugins") and l.strip():
                     out.append("toml %s %s %s" % (rel, head, l))
         elif n == "hooks.json" and ".generated" in rel:
-            for ev, groups in json.load(open(p))["hooks"].items():
+            d = json.load(open(p))
+            for ev, groups in d.get("hooks", d.get("tstack", {})).items():  # codex, antigravity
                 for g in groups:
-                    for h in g["hooks"]:
+                    for h in g.get("hooks", [g]):
                         out.append("gen %s %s %s %s" % (rel, ev, g.get("matcher", "-"), h["command"]))
 print("\n".join(sorted(set(out))))
 PY
@@ -103,6 +104,7 @@ mkhome() { # mkhome: a fresh home with the real modules (their tests stubbed), p
   export H
   mkdir -p "$H/.agents"
   cp -R "$SRC/modules" "$H/.agents/modules"
+  rm -f "$H"/.agents/modules/*/.disabled # every module starts on, whatever the copied tree switched off
   local f name
   for f in "$H"/.agents/modules/*/module.json; do # module tests are their own business: stub them
     name=$("$PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1])).get("test", ""))' "$f")
@@ -116,10 +118,14 @@ mkhome() { # mkhome: a fresh home with the real modules (their tests stubbed), p
   {"kind": "codex", "dir": "~/.codex-clean"},
   {"kind": "antigravity", "dir": "~/.gemini/config"},
   {"kind": "kiro", "dir": "~/.kiro/steering"},
-  {"kind": "opencode", "dir": "~/.config/opencode"}
+  {"kind": "opencode", "dir": "~/.config/opencode"},
+  {"kind": "gemini", "dir": "~/.gemini"},
+  {"kind": "other", "dir": "~/.amp"},
+  {"kind": "other", "dir": "~/.copilot", "file": "copilot-instructions.md"}
 ]}
 JSON
-  mkdir -p "$H/.claude/plugins" "$H/.claude-b/plugins" "$H/.codex" "$H/.codex-clean" "$H/.gemini/config" "$H/.kiro/steering"
+  mkdir -p "$H/.claude/plugins" "$H/.claude-b/plugins" "$H/.codex" "$H/.codex-clean" "$H/.gemini/config" "$H/.kiro/steering" \
+    "$H/.amp" "$H/.copilot"
   for f in "$H/.claude" "$H/.claude-b"; do
     cat >"$f/plugins/installed_plugins.json" <<'JSON'
 {"version": 2, "plugins": {"pstack@pstack-claude": [{"scope": "user"}], "truthstone@truthstone": [{"scope": "user"}]}}
@@ -182,6 +188,15 @@ for r in builder reviewer verifier; do
   t "codex role $r" islink "$H/.codex/agents/$r.toml" "$M/roles/codex/$r.toml"
   t "codex-clean role $r" islink "$H/.codex-clean/agents/$r.toml" "$M/roles/codex/$r.toml"
 done
+for c in .codex .codex-clean; do
+  t "agent-retro skill ($c)" islink "$H/$c/skills/agent-retro" "$M/lessons/skills/agent-retro"
+  t "agent-project-setup skill ($c)" islink "$H/$c/skills/agent-project-setup" "$M/project-setup/skills/agent-project-setup"
+done
+t "other kind: the agreement under the default name" islink "$H/.amp/AGENTS.md" "$M/agreement/AGENTS.md"
+t "other kind: the agreement under the profile's file name" islink "$H/.copilot/copilot-instructions.md" "$M/agreement/AGENTS.md"
+t "other kind with a file name: no AGENTS.md" test ! -e "$H/.copilot/AGENTS.md" -a ! -L "$H/.copilot/AGENTS.md"
+t "gemini AGENTS.md beside the antigravity profile inside it" islink "$H/.gemini/AGENTS.md" "$M/agreement/AGENTS.md"
+t "antigravity hooks.json kept although ~/.gemini is swept" islink "$H/.gemini/config/hooks.json" "$H/.agents/.generated/antigravity/.gemini/config/hooks.json"
 t "agent-retro skill (claude)" islink "$H/.claude/skills/agent-retro" "$M/lessons/skills/agent-retro"
 t "agent-project-setup skill (claude-b)" islink "$H/.claude-b/skills/agent-project-setup" "$M/project-setup/skills/agent-project-setup"
 t "pstack models pinned" islink "$H/.claude/pstack-models.md" "$M/pstack/models.pinned.md"
@@ -191,7 +206,7 @@ t "CLAUDE.md pstack pinned line" grep -qxF '@~/.agents/modules/pstack/models.pin
 t "CLAUDE.md pstack inherit line (claude-b)" grep -qxF '@~/.agents/modules/pstack/models.inherit.md' "$H/.claude-b/CLAUDE.md"
 t "default claude has no claudeMdExcludes" jsel "$H/.claude/settings.json" '"claudeMdExcludes" not in d'
 t "claude-b excludes the default CLAUDE.md" jsel "$H/.claude-b/settings.json" 'd["claudeMdExcludes"] == [H + "/.claude/CLAUDE.md"]'
-t "guard hook, exact command" jsel "$H/.claude/settings.json" '{"matcher": "Bash", "hooks": [{"type": "command", "command": E["GUARD_CMD"], "timeout": 10}]} in d["hooks"]["PreToolUse"]'
+t "guard hook, exact command, Bash|Read matcher" jsel "$H/.claude/settings.json" '{"matcher": "Bash|Read", "hooks": [{"type": "command", "command": E["GUARD_CMD"], "timeout": 10}]} in d["hooks"]["PreToolUse"]'
 t "stop hook, exact command" jsel "$H/.claude/settings.json" '{"hooks": [{"type": "command", "command": E["STOP_CMD"], "timeout": 15}]} in d["hooks"]["Stop"]'
 t "lessons session hook, exact command" jsel "$H/.claude/settings.json" '{"hooks": [{"type": "command", "command": E["NOTE_CMD"], "timeout": 10}]} in d["hooks"]["SessionStart"]'
 t "two SessionStart groups (lessons, verify)" jsel "$H/.claude/settings.json" 'len(d["hooks"]["SessionStart"]) == 2'
@@ -321,6 +336,8 @@ t "disable all leaves only the foreign hooks" test "$(inv | grep -c '^hook ')" -
 t "disable all switches our plugins off" jsel "$H/.claude/settings.json" 'd["enabledPlugins"]["pstack@pstack-claude"] is False and d["enabledPlugins"]["truthstone@truthstone"] is False'
 t "disable all removes the generated codex hooks" test ! -e "$H/.agents/.generated/codex/hooks.json"
 t "disable all removes the codex hooks.json link" test ! -L "$H/.codex/hooks.json"
+t "disable all removes the generated antigravity hooks" test ! -e "$H/.agents/.generated/antigravity/.gemini/config/hooks.json"
+t "disable all removes the antigravity hooks.json link" test ! -L "$H/.gemini/config/hooks.json"
 for m in $(ls "$H/.agents/modules"); do runo enable "$m"; done
 foreign_ok "after enable all"
 rm -rf "$M/lessons" "$M/guard"
@@ -431,7 +448,7 @@ t "backup sits beside the real file" cmp -s "$H/dotfiles/claude-settings.json.be
 t "no backup next to the link" test ! -e "$H/.claude/settings.json.before-agents-setup"
 t "file mode kept" test "$(ls -l "$H/dotfiles/claude-settings.json" | cut -c1-10)" = "-rw-r-----"
 runo disable guard
-t "disabling changed the file again" jsel "$H/dotfiles/claude-settings.json" '"PreToolUse" not in d["hooks"]'
+t "disabling changed the file again" jsel "$H/dotfiles/claude-settings.json" 'not any("/modules/guard/" in h["command"] for g in d["hooks"].get("PreToolUse", []) for h in g["hooks"])'
 t "the backup is still the original" cmp -s "$H/dotfiles/claude-settings.json.before-agents-setup" "$WORK/settings.orig"
 t "a normal write: ends with a newline, indent 2" bash -c "tail -c1 '$H/dotfiles/claude-settings.json' | od -c | grep -q '\\\\n' && grep -q '^  \"theme\"' '$H/dotfiles/claude-settings.json'"
 t "no temp file left" test -z "$(ls "$H"/dotfiles | grep tmp)"
@@ -542,6 +559,110 @@ t "a from that matches nothing is reported" has "$OUT" "from 'missing/*.md' matc
 t "no crash" hasnt "$OUT" "Traceback"
 runo apply
 t "second apply repeats the problems but changes nothing" test "$(printf '%s\n' "$OUT" | grep -c 'drift\|^  link\|^  add')" -eq 0
+
+# ---------------------------------------------------------------------------------------------
+echo "-- other kind and {file}"
+mkhome
+FX="$H/.agents/modules/fxo"
+mkdir -p "$FX"
+echo x >"$FX/x.md"
+printf '{"description": "x", "targets": {"other": {"links": [{"from": "x.md", "to": "x-{file}", "fallback_to": "y-{file}"}]}}}\n' >"$FX/module.json"
+echo foreign >"$H/.copilot/x-copilot-instructions.md"
+echo mine >"$H/.amp/AGENTS.md"
+runo apply
+t "{file} in to: the default name" islink "$H/.amp/x-AGENTS.md" "$FX/x.md"
+t "{file} in fallback_to: used when to is taken" islink "$H/.copilot/y-copilot-instructions.md" "$FX/x.md"
+t "the foreign file at to is untouched" test "$(cat "$H/.copilot/x-copilot-instructions.md")" = foreign
+t "other kind: a foreign agreement file is reported" has "$OUT" "$H/.amp/AGENTS.md exists and is not our link (left alone)"
+t "other kind: ...and left alone" test "$(cat "$H/.amp/AGENTS.md")" = mine
+t "other kind: ...and apply exits 1" test "$RC" -eq 1
+runo disable fxo
+t "disable fxo removes its {file} links" test ! -L "$H/.amp/x-AGENTS.md" -a ! -L "$H/.copilot/y-copilot-instructions.md"
+t "disable fxo keeps the agreement link" islink "$H/.copilot/copilot-instructions.md" "$M/agreement/AGENTS.md"
+
+# ---------------------------------------------------------------------------------------------
+echo "-- gemini"
+py_cmd() { printf 'f="$HOME/.agents/modules/%s"; [ -f "$f" ] && command -v python3 >/dev/null 2>&1 && exec python3 "$f" %s; cat >/dev/null; exit 0' "$1" "$2"; }
+sh_cmd() { printf 'f="$HOME/.agents/modules/%s"; [ -f "$f" ] && exec sh "$f" %s; cat >/dev/null; exit 0' "$1" "$2"; }
+for k in gemini agy; do
+  eval "GUARD_$k=\$(py_cmd guard/guard.py --$k) STOP_$k=\$(py_cmd verify/stop-gate.py --$k)"
+  eval "NOTE_$k=\$(sh_cmd lessons/session-note.sh --$k) VNOTE_$k=\$(sh_cmd verify/session-note.sh --$k)"
+  export "GUARD_$k" "STOP_$k" "NOTE_$k" "VNOTE_$k"
+done
+mkhome
+S="$H/.gemini/settings.json"
+cat >"$S" <<'JSON'
+{
+  "security": {"auth": {"selectedType": "x"}},
+  "hooks": {"BeforeTool": [{"matcher": "write_file", "hooks": [{"type": "command", "command": "echo foreign"}]}]}
+}
+JSON
+echo "# mine" >"$H/.gemini/GEMINI.md"
+FOREIGN='{"matcher": "write_file", "hooks": [{"type": "command", "command": "echo foreign"}]}'
+export FOREIGN
+runo apply
+t "gemini: apply exits 0" test "$RC" -eq 0
+t "gemini: AGENTS.md link" islink "$H/.gemini/AGENTS.md" "$M/agreement/AGENTS.md"
+t "gemini: GEMINI.md untouched" test "$(cat "$H/.gemini/GEMINI.md")" = "# mine"
+t "gemini: a missing fileName starts from the default" jsel "$S" 'd["context"] == {"fileName": ["GEMINI.md", "AGENTS.md"]}'
+t "gemini: other keys kept" jsel "$S" 'd["security"] == {"auth": {"selectedType": "x"}}'
+t "gemini: guard on BeforeTool, milliseconds" jsel "$S" '{"matcher": "^(run_shell_command|read_file)$", "hooks": [{"type": "command", "command": E["GUARD_gemini"], "timeout": 10000}]} in d["hooks"]["BeforeTool"]'
+t "gemini: foreign BeforeTool hook kept" jsel "$S" 'json.loads(E["FOREIGN"]) in d["hooks"]["BeforeTool"] and len(d["hooks"]["BeforeTool"]) == 2'
+t "gemini: stop gate on AfterAgent, milliseconds" jsel "$S" 'd["hooks"]["AfterAgent"] == [{"hooks": [{"type": "command", "command": E["STOP_gemini"], "timeout": 15000}]}]'
+t "gemini: both session notes" jsel "$S" 'd["hooks"]["SessionStart"] == [{"hooks": [{"type": "command", "command": E["NOTE_gemini"], "timeout": 10000}]}, {"hooks": [{"type": "command", "command": E["VNOTE_gemini"], "timeout": 10000}]}]'
+t "gemini: agent-retro skill" islink "$H/.gemini/skills/agent-retro" "$M/lessons/skills/agent-retro"
+t "gemini: agent-project-setup skill" islink "$H/.gemini/skills/agent-project-setup" "$M/project-setup/skills/agent-project-setup"
+runo apply
+t "gemini: second apply prints no changes" test "$OUT" = "Everything matches."
+runo disable agreement
+t "gemini: removal takes the key and its emptied parent out" jsel "$S" 'dict((k, v) for k, v in d.items() if k != "hooks") == {"security": {"auth": {"selectedType": "x"}}}'
+t "gemini: removal drops the AGENTS.md link" test ! -L "$H/.gemini/AGENTS.md"
+runo enable agreement
+runo disable guard
+t "gemini: disable guard leaves the foreign hook alone" jsel "$S" 'd["hooks"]["BeforeTool"] == [json.loads(E["FOREIGN"])]'
+runo disable verify
+runo disable lessons
+t "gemini: with the hook modules off only the foreign hook is left" jsel "$S" 'd["hooks"] == {"BeforeTool": [json.loads(E["FOREIGN"])]}'
+t "gemini: disable lessons drops its skill link" test ! -L "$H/.gemini/skills/agent-retro"
+mkhome
+S="$H/.gemini/settings.json"
+printf '{"context": {"fileName": ["GEMINI.md", "CONTEXT.md"], "includeDirectories": ["/x"]}}\n' >"$S"
+runo apply
+t "gemini: our name is added after the user's entries" jsel "$S" 'd["context"] == {"fileName": ["GEMINI.md", "CONTEXT.md", "AGENTS.md"], "includeDirectories": ["/x"]}'
+runo disable agreement
+t "gemini: removal keeps the user's extra entry and sibling keys" jsel "$S" 'd["context"] == {"fileName": ["GEMINI.md", "CONTEXT.md"], "includeDirectories": ["/x"]}'
+mkhome
+S="$H/.gemini/settings.json"
+printf '{"context": "x"}\n' >"$S"
+runo apply
+t "gemini: a context that is not an object is a problem" has "$OUT" "settings.json context.fileName is not a list; left alone"
+t "gemini: ...and is left as it was" jsel "$S" 'd["context"] == "x"'
+t "gemini: ...without a crash" hasnt "$OUT" "Traceback"
+
+# ---------------------------------------------------------------------------------------------
+echo "-- antigravity hooks"
+mkhome
+GEN="$H/.agents/.generated/antigravity/.gemini/config/hooks.json"
+runo apply
+t "antigravity: hooks.json links to the generated file" islink "$H/.gemini/config/hooks.json" "$GEN"
+t "antigravity: generated file in the exact schema" jsel "$GEN" 'd == {"tstack": {
+  "PreToolUse": [{"matcher": "^(run_command|read_file)$", "hooks": [{"type": "command", "command": E["GUARD_agy"], "timeout": 10}]}],
+  "SessionStart": [{"type": "command", "command": E["NOTE_agy"], "timeout": 10}, {"type": "command", "command": E["VNOTE_agy"], "timeout": 10}],
+  "Stop": [{"type": "command", "command": E["STOP_agy"], "timeout": 15}]}}'
+runo disable guard
+t "antigravity: disable guard drops PreToolUse only" jsel "$GEN" 'sorted(d["tstack"]) == ["SessionStart", "Stop"]'
+runo disable verify
+runo disable lessons
+t "antigravity: no hook modules on, no generated file" test ! -e "$GEN"
+t "antigravity: ...and no hooks.json link" test ! -L "$H/.gemini/config/hooks.json"
+t "antigravity: the agreement link stays" islink "$H/.gemini/config/AGENTS.md" "$M/agreement/AGENTS.md"
+for m in guard verify lessons; do runo enable "$m"; done
+t "antigravity: enable brings the link back" islink "$H/.gemini/config/hooks.json" "$GEN"
+mkhome
+printf '{"pstack-routing": {}}\n' >"$H/.gemini/config/hooks.json"
+runo apply
+t "antigravity: a foreign hooks.json is reported" has "$OUT" "$H/.gemini/config/hooks.json exists and is not our link (left alone)"
+t "antigravity: ...and left alone" test "$(cat "$H/.gemini/config/hooks.json")" = '{"pstack-routing": {}}'
 
 # ---- found in review -----------------------------------------------------------------------
 mkhome

@@ -8,6 +8,22 @@
           "to": "skills/agent-project-setup"
         }
       ]
+    },
+    "codex": {
+      "links": [
+        {
+          "from": "skills/agent-project-setup",
+          "to": "skills/agent-project-setup"
+        }
+      ]
+    },
+    "gemini": {
+      "links": [
+        {
+          "from": "skills/agent-project-setup",
+          "to": "skills/agent-project-setup"
+        }
+      ]
     }
   }
 }

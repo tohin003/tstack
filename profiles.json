@@ -51,6 +51,50 @@
     {
       "kind": "kiro",
       "dir": "~/.kiro/steering"
+    },
+    {
+      "kind": "gemini",
+      "dir": "~/.gemini"
+    },
+    {
+      "kind": "other",
+      "dir": "~/.config/amp",
+      "file": "AGENTS.md"
+    },
+    {
+      "kind": "other",
+      "dir": "~/.copilot",
+      "file": "copilot-instructions.md"
+    },
+    {
+      "kind": "other",
+      "dir": "~/.config/goose",
+      "file": ".goosehints"
+    },
+    {
+      "kind": "other",
+      "dir": "~/.qwen",
+      "file": "QWEN.md"
+    },
+    {
+      "kind": "other",
+      "dir": "~/.devin",
+      "file": "global_rules.md"
+    },
+    {
+      "kind": "other",
+      "dir": "~/.codeium/windsurf/memories",
+      "file": "global_rules.md"
+    },
+    {
+      "kind": "other",
+      "dir": "~/Documents/Cline/Rules",
+      "file": "working-agreement.md"
+    },
+    {
+      "kind": "other",
+      "dir": "~/.roo/rules",
+      "file": "working-agreement.md"
     }
   ]
 }

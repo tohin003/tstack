@@ -24,6 +24,8 @@ BACKUP = ".before-agents-setup"
 HOOK_PY = ('f="$HOME/.agents/modules/%s/%s"; [ -f "$f" ] && command -v python3 >/dev/null 2>&1'
            ' && exec python3 "$f"%s; cat >/dev/null; exit 0')
 HOOK_SH = 'f="$HOME/.agents/modules/%s/%s"; [ -f "$f" ] && exec sh "$f"%s; cat >/dev/null; exit 0'
+SETTINGS_KINDS = ("claude", "gemini")  # hooks and lists go into the profile's settings.json
+GENERATED_KINDS = ("codex", "antigravity")  # hooks go to .generated/, the profile's hooks.json links there
 
 
 def expand(path, home):
@@ -123,28 +125,28 @@ class Ctx:
 # ---- what each entry type asks for (collect) and what it owns (own) -------------------------
 
 def c_links(p, m, e):
-    frm = e["from"].replace("{variant}", p.variant)
+    frm, to = p.fill(e["from"]), p.fill(e["to"])
     matches = sorted(glob.glob(os.path.join(glob.escape(m.dir), frm)))
     if not matches:
         p.problem("module %s: from %r matches nothing" % (m.name, frm))
-    fallback = os.path.join(p.dir, e["fallback_to"]) if e.get("fallback_to") else None
+    fallback = os.path.join(p.dir, p.fill(e["fallback_to"])) if e.get("fallback_to") else None
     for src in matches:
-        to = os.path.join(p.dir, e["to"], os.path.basename(src)) if e["to"].endswith("/") \
-            else os.path.join(p.dir, e["to"])
-        p.links.append((os.path.normpath(to), src, fallback))
+        dest = os.path.join(p.dir, to, os.path.basename(src)) if to.endswith("/") else os.path.join(p.dir, to)
+        p.links.append((os.path.normpath(dest), src, fallback))
 
 
 def c_lines(p, m, e):
-    text = e["text"].replace("{variant}", p.variant)
+    text = p.fill(e["text"])
     texts = p.lines.setdefault(e["file"], [])
     if text not in texts:
         texts.append(text)
 
 
-def hook_group(m, e):
+def hook_group(m, e, per_second=1):
+    """per_second: the tool's timeout unit per second (1000 for a tool that counts milliseconds)."""
     run, args = e["run"], (" " + e["args"]) if e.get("args") else ""
     command = (HOOK_PY if run.endswith(".py") else HOOK_SH) % (m.name, run, args)
-    hook = {"type": "command", "command": command, "timeout": e.get("timeout", 10)}
+    hook = {"type": "command", "command": command, "timeout": e.get("timeout", 10) * per_second}
     if e.get("status"):
         hook["statusMessage"] = e["status"]
     group = {"matcher": e["matcher"]} if e.get("matcher") else {}
@@ -153,8 +155,8 @@ def hook_group(m, e):
 
 
 def c_hooks(p, m, e):
-    if p.kind in ("claude", "codex"):
-        p.hooks.append((m.name,) + hook_group(m, e))
+    if p.kind in SETTINGS_KINDS + GENERATED_KINDS:
+        p.hooks.append((m.name,) + hook_group(m, e, 1000 if p.kind == "gemini" else 1))
 
 
 def c_plugins(p, m, e):
@@ -163,13 +165,14 @@ def c_plugins(p, m, e):
 
 
 def c_lists(p, m, e):
-    if p.kind == "claude" and not (e.get("not_default") and p.default):
+    if p.kind in SETTINGS_KINDS and not (e.get("not_default") and p.default):
         p.lists.append((e["key"], expand(e["value"], p.ctx.home)))
 
 
 def o_links(p, e):
     for name in (e["to"], e.get("fallback_to")):
         if name:
+            name = p.fill(name)
             full = os.path.join(p.dir, name)
             p.own["dirs"].add(os.path.normpath(full if name.endswith("/") else os.path.dirname(full)))
 
@@ -184,6 +187,7 @@ def o_plugins(p, e):
 
 def o_lists(p, e):
     p.own["lists"].setdefault(e["key"], set()).add(expand(e["value"], p.ctx.home))
+    p.list_defaults[e["key"]] = e.get("default", [])
 
 
 HANDLERS = {
@@ -201,12 +205,17 @@ class Profile:
         self.kind = spec["kind"]
         self.dir = os.path.normpath(expand(spec["dir"], ctx.home))
         self.variant = spec.get("variant", "")
+        self.file = spec.get("file", "AGENTS.md")
         self.default = bool(spec.get("default"))
         self.skip = spec.get("skip", [])
         self.out = []  # ("change" | "problem", text)
         self.links, self.lines, self.hooks, self.plugins, self.lists = [], {}, [], {}, []
         self.own = {"dirs": {self.dir}, "files": set(), "plugins": set(), "lists": {}}
+        self.list_defaults = {}  # settings_lists key -> the tool's own value when the key is missing
         self.frozen = []  # modules whose manifest is broken: their links are never removed
+
+    def fill(self, text):
+        return text.replace("{variant}", self.variant).replace("{file}", self.file)
 
     def problem(self, msg):
         self.out.append(("problem", msg))
@@ -233,24 +242,31 @@ class Profile:
                             collect(self, m, e)
                     except (KeyError, TypeError, AttributeError) as err:
                         self.problem("module %s: bad %s entry (%r)" % (m.name, etype, err))
-        if self.kind == "codex":
-            self.collect_codex_hooks()
+        if self.kind in GENERATED_KINDS:
+            self.collect_generated_hooks()
 
-    # -- codex hooks: one generated file per profile, hooks.json links to it ---------------
+    # -- codex and antigravity hooks: one generated file per profile, hooks.json links to it --
 
-    def collect_codex_hooks(self):
-        name = os.path.basename(self.dir)
-        self.gen = os.path.join(self.ctx.agents, ".generated", name[1:] if name.startswith(".") else name,
-                                "hooks.json")
+    def collect_generated_hooks(self):
+        if self.kind == "codex":  # .generated/<home's name without its dot>: existing links point there
+            name = os.path.basename(self.dir)
+            folder = name[1:] if name.startswith(".") else name
+        else:  # .generated/<kind>/<dir relative to home>: two profiles never share a folder
+            rel = os.path.relpath(self.dir, self.ctx.home)
+            folder = os.path.join(self.kind, self.dir.lstrip(os.sep) if rel.split(os.sep)[0] == ".." else rel)
+        self.gen = os.path.normpath(os.path.join(self.ctx.agents, ".generated", folder, "hooks.json"))
         if self.hooks:
             self.links.append((os.path.join(self.dir, "hooks.json"), self.gen, None))
 
-    def sync_codex_hooks(self):
+    def sync_generated_hooks(self):
         if self.hooks:
             events = {}
             for _, event, group, _ in self.hooks:
-                events.setdefault(event, []).append(group)
-            data = {"hooks": events}
+                if self.kind == "antigravity" and event not in ("PreToolUse", "PostToolUse"):
+                    events.setdefault(event, []).extend(group["hooks"])  # a flat list of handlers
+                else:
+                    events.setdefault(event, []).append(group)
+            data = {"tstack": events} if self.kind == "antigravity" else {"hooks": events}
             try:
                 same = read_json(self.gen) == data
             except (OSError, ValueError):
@@ -288,8 +304,10 @@ class Profile:
             if state != "ok":
                 self.do("link %s -> %s" % (dest, target), make_link, dest, target)
         folders = set(self.own["dirs"])
-        try:  # one level down too, so the links of a module whose folder was deleted are found
-            folders |= {e.path for e in os.scandir(self.dir) if e.is_dir(follow_symlinks=False)}
+        try:  # one level down too, so the links of a module whose folder was deleted are found;
+            # a profile inside this one (~/.gemini/config in ~/.gemini) sweeps its own folder
+            folders |= {e.path for e in os.scandir(self.dir)
+                        if e.is_dir(follow_symlinks=False) and e.path not in self.ctx.dirs}
         except OSError:
             pass
         for folder in sorted(folders):
@@ -416,11 +434,18 @@ class Profile:
             data["enabledPlugins"] = enabled
 
     def sync_lists(self, data):
+        """A dotted key is a path into nested objects. A missing key counts as its default (the
+        tool's own value); a list that comes back to the default is removed, with emptied parents."""
         wanted = {}
         for key, value in self.lists:
             wanted.setdefault(key, []).append(value)
         for key in sorted(set(wanted) | set(self.own["lists"])):
-            orig = data.get(key, [])
+            parts, default = key.split("."), self.list_defaults.get(key, [])
+            chain = [data]  # the objects on the path, outermost first
+            for part in parts[:-1]:
+                chain.append(chain[-1].get(part, {}) if isinstance(chain[-1], dict) else None)
+            parent = chain[-1]
+            orig = parent.get(parts[-1], default) if isinstance(parent, dict) else None
             if not isinstance(orig, list):
                 self.problem("settings.json %s is not a list; left alone" % key)
                 continue
@@ -433,11 +458,16 @@ class Profile:
                 if value not in current:
                     current = current + [value]
                     self.out.append(("change", "add %s to %s" % (value, key)))
-            if current != orig:
-                if current:
-                    data[key] = current
-                else:
-                    del data[key]
+            if current != orig and current != default:
+                node = data
+                for part in parts[:-1]:
+                    node = node.setdefault(part, {})
+                node[parts[-1]] = current
+            elif current != orig:
+                del parent[parts[-1]]
+                for i in range(len(parts) - 1, 0, -1):  # drop the parents this left empty
+                    if not chain[i]:
+                        del chain[i - 1][parts[i - 1]]
 
     # -- codex config.toml: toggle `enabled` of the plugin tables, by text edit -------------
 
@@ -478,10 +508,11 @@ class Profile:
     def sync(self):
         self.sync_links()
         self.sync_lines()
-        if self.kind == "claude":
+        if self.kind in SETTINGS_KINDS:
             self.sync_settings()
+        if self.kind in GENERATED_KINDS:
+            self.sync_generated_hooks()
         if self.kind == "codex":
-            self.sync_codex_hooks()
             self.sync_codex_plugins()
 
 
@@ -514,9 +545,11 @@ def build(ctx, dry, prepare):
             ctx.problems.append("profiles.json: an entry needs kind and dir: %r" % (spec,))
             continue
         if os.path.isdir(p.dir):
-            p.collect()
-            p.sync()
             profiles.append(p)
+    ctx.dirs = {p.dir for p in profiles}
+    for p in profiles:
+        p.collect()
+        p.sync()
     return profiles
 
 
