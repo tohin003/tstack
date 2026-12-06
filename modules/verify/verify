@@ -3,13 +3,24 @@
 
 Run it from any folder of a project: `~/.agents/modules/verify/verify`. It finds the repository
 root (outside a repository it uses the current folder and writes no record), chooses the checks,
-runs each one from the root with CI=1 and a time limit, and prints a table of the results with the
+runs each one from the root (or the subfolder, see below) with CI=1 and a time limit, and prints a table of the results with the
 last 20 lines of every check that did not pass. The first rule that matches picks the checks:
 
   1. an executable scripts/agent/verify.sh at the root is the only check;
   2. a file .agents/checks at the root: one shell command per line, blank lines and lines that
      start with # ignored; the command is also the check's name;
-  3. detection from the project files: package.json scripts, Python, Cargo.toml, go.mod, Makefile.
+  3. detection from the project files (markers at the folder itself, not below it): package.json
+     scripts, Python, Cargo.toml, go.mod, Package.swift (swift build, swift test when Tests/ exists),
+     Gradle (./gradlew check, else gradle check), Maven (./mvnw -q test, else mvn -q test), .NET
+     (*.sln, *.csproj, *.fsproj: dotnet build, dotnet test), pubspec.yaml (flutter or dart analyze,
+     and test when test/ exists), Ruby Gemfile (rubocop, rspec or rake test), PHP composer.json
+     (lint and test scripts, else vendor/bin/phpunit), Elixir mix.exs (mix test), Makefile.
+
+Rules 2 and 3 also work for a project in a subfolder: when the root yields no checks and the current
+folder is below the root, each folder from the current one up to (not including) the root is tried
+in turn. The first with a .agents/checks file or detected checks supplies them and they run from
+that folder; a normal run then says which folder, relative to the root, in one line. A root that has
+checks always wins, and rule 1 looks at the root only.
 
 Options: --list prints the chosen checks as name<TAB>command and runs nothing; --timeout SECONDS
 changes the limit per check (default 540, which fits inside a ten-minute shell-tool limit). Exit 0
@@ -27,6 +38,7 @@ import argparse
 import datetime
 import json
 import os
+import glob
 import re
 import shutil
 import signal
@@ -64,7 +76,7 @@ def read(root, *parts):
 
 
 def exists(root, *names):
-    return any(os.path.exists(os.path.join(root, n)) for n in names)
+    return any(glob.glob(os.path.join(glob.escape(root), n)) for n in names)  # names may be globs
 
 
 def node_checks(root, found):
@@ -109,30 +121,90 @@ def fixed(*pairs):
     return lambda root, found: list(pairs)
 
 
+def swift_checks(root, found):
+    return [("swift build", "swift build")] + ([("swift test", "swift test")] if exists(root, "Tests") else [])
+
+
+def gradle_checks(root, found):
+    return [("gradle check", "./gradlew check" if exists(root, "gradlew") else "gradle check")]
+
+
+def maven_checks(root, found):
+    return [("mvn test", "./mvnw -q test" if exists(root, "mvnw") else "mvn -q test")]
+
+
+def dart_checks(root, found):
+    tool = "flutter" if re.search(r"^\s*sdk:\s*flutter\b", read(root, "pubspec.yaml"), re.M) else "dart"
+    return [(tool + " analyze", tool + " analyze")] + ([(tool + " test", tool + " test")] if exists(root, "test") else [])
+
+
+def ruby_checks(root, found):
+    checks = [("rubocop", "bundle exec rubocop")] if exists(root, ".rubocop.yml") else []
+    if exists(root, "spec"):
+        checks.append(("rspec", "bundle exec rspec"))
+    elif exists(root, "Rakefile") and exists(root, "test"):
+        checks.append(("rake test", "bundle exec rake test"))
+    return checks
+
+
+def php_checks(root, found):
+    try:
+        scripts = json.loads(read(root, "composer.json")).get("scripts")
+    except (ValueError, AttributeError):
+        scripts = None
+    if not isinstance(scripts, dict):
+        scripts = {}
+    checks = [(s, "composer run-script " + s) for s in ("lint", "test") if s in scripts]
+    if "test" not in scripts and exists(root, "phpunit.xml", "phpunit.xml.dist"):
+        checks.append(("phpunit", "vendor/bin/phpunit"))
+    return checks
+
+
 # One row per kind of project: the files that mark it, and what it contributes.
 DETECTORS = [
     (("package.json",), node_checks),
     (("pyproject.toml", "setup.cfg", "setup.py"), python_checks),
     (("Cargo.toml",), fixed(("cargo check", "cargo check --quiet"), ("cargo test", "cargo test --quiet"))),
     (("go.mod",), fixed(("go vet", "go vet ./..."), ("go test", "go test ./..."))),
+    (("Package.swift",), swift_checks),
+    (("gradlew", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"), gradle_checks),
+    (("mvnw", "pom.xml"), maven_checks),
+    (("*.sln", "*.csproj", "*.fsproj"), fixed(("dotnet build", "dotnet build"), ("dotnet test", "dotnet test"))),
+    (("pubspec.yaml",), dart_checks),
+    (("Gemfile",), ruby_checks),
+    (("composer.json",), php_checks),
+    (("mix.exs",), fixed(("mix test", "mix test"))),
     (("Makefile",), make_checks),
 ]
 
 
-def choose_checks(root):
-    """The list of (name, command) to run, from the first rule that matches."""
-    own = os.path.join(root, "scripts", "agent", "verify.sh")
-    if os.path.isfile(own) and os.access(own, os.X_OK):
-        return [("scripts/agent/verify.sh", "scripts/agent/verify.sh")]
-    declared = [line.strip() for line in read(root, ".agents", "checks").splitlines()]
+def folder_checks(folder):
+    """Rules 2 and 3 for one folder."""
+    declared = [line.strip() for line in read(folder, ".agents", "checks").splitlines()]
     declared = [c for c in declared if c and not c.startswith("#")]
     if declared:
         return [(c, c) for c in declared]
     found = []
     for markers, detect in DETECTORS:
-        if exists(root, *markers):
-            found += detect(root, found)
+        if exists(folder, *markers):
+            found += detect(folder, found)
     return found
+
+
+def choose_checks(root, cwd):
+    """(checks, folder to run them from): the first rule that matches."""
+    own = os.path.join(root, "scripts", "agent", "verify.sh")
+    if os.path.isfile(own) and os.access(own, os.X_OK):
+        return [("scripts/agent/verify.sh", "scripts/agent/verify.sh")], root
+    checks = folder_checks(root)
+    folder = os.path.realpath(cwd)
+    top = os.path.realpath(root)
+    while not checks and folder != top and folder.startswith(top + os.sep):
+        checks = folder_checks(folder)
+        if checks:
+            return checks, folder
+        folder = os.path.dirname(folder)
+    return checks, root
 
 
 def tail(fh):
@@ -187,7 +259,7 @@ def main(argv):
     cwd = os.getcwd()
     top = treestate.repo_root(cwd)
     root = top or cwd
-    checks = choose_checks(root)
+    checks, where = choose_checks(root, cwd)
     if args.list:
         for name, command in checks:
             print("%s\t%s" % (name, command))
@@ -200,10 +272,12 @@ def main(argv):
     tree = treestate.tree_identity(root) if gitdir else None
     print("Each check may take up to %d s. If the tool running this gives up sooner, raise its limit." % args.timeout,
           flush=True)
+    if where != root:
+        print("Checks from subfolder %s." % os.path.relpath(where, os.path.realpath(root)), flush=True)
     rows = []
     for i, (name, command) in enumerate(checks, 1):
         print("[%d/%d] %s: %s" % (i, len(checks), name, command), flush=True)
-        rows.append((name, command) + run_check(command, root, args.timeout))
+        rows.append((name, command) + run_check(command, where, args.timeout))
     print_table(rows)
     for name, _, result, _, lines in rows:
         if result != "PASS":

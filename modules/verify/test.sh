@@ -347,6 +347,76 @@ expect "detect: make check is added to detected checks" "$(tab 'lint\tnpm run li
 mk_make mk6 'check := 1\n'
 listin "$tmp/mk6" >/dev/null; expect "detect: a make variable is not a target" 3 $?
 
+# more kinds of project
+kind() { # kind <dir> <files or folders (trailing /)...>
+  local d="$tmp/$1"; shift
+  mkproj "$d"
+  for f in "$@"; do case $f in */) mkdir -p "$d/$f" ;; *) : >"$d/$f" ;; esac; done
+}
+kind sw1 Package.swift
+expect "detect: Package.swift" "$(tab 'swift build\tswift build')" "$(listin "$tmp/sw1")"
+kind sw2 Package.swift Tests/
+expect "detect: Package.swift with Tests" "$(tab 'swift build\tswift build\nswift test\tswift test')" "$(listin "$tmp/sw2")"
+kind gr1 gradlew build.gradle
+expect "detect: gradlew" "$(tab 'gradle check\t./gradlew check')" "$(listin "$tmp/gr1")"
+kind gr2 settings.gradle.kts
+expect "detect: settings.gradle.kts without gradlew" "$(tab 'gradle check\tgradle check')" "$(listin "$tmp/gr2")"
+kind mv1 mvnw pom.xml
+expect "detect: mvnw" "$(tab 'mvn test\t./mvnw -q test')" "$(listin "$tmp/mv1")"
+kind mv2 pom.xml
+expect "detect: pom.xml without mvnw" "$(tab 'mvn test\tmvn -q test')" "$(listin "$tmp/mv2")"
+kind net1 App.csproj
+expect "detect: a glob marker (*.csproj)" "$(tab 'dotnet build\tdotnet build\ndotnet test\tdotnet test')" "$(listin "$tmp/net1")"
+kind net2 a.sln
+expect "detect: *.sln" "$(tab 'dotnet build\tdotnet build\ndotnet test\tdotnet test')" "$(listin "$tmp/net2")"
+kind dt1 pubspec.yaml
+printf 'name: x\ndependencies:\n  flutter:\n    sdk: flutter\n' >"$tmp/dt1/pubspec.yaml"; mkdir "$tmp/dt1/test"
+expect "detect: Flutter with test folder" "$(tab 'flutter analyze\tflutter analyze\nflutter test\tflutter test')" "$(listin "$tmp/dt1")"
+kind dt2 pubspec.yaml
+expect "detect: Dart without test folder" "$(tab 'dart analyze\tdart analyze')" "$(listin "$tmp/dt2")"
+kind dt3 pubspec.yaml test/
+expect "detect: Dart with test folder" "$(tab 'dart analyze\tdart analyze\ndart test\tdart test')" "$(listin "$tmp/dt3")"
+kind rb1 Gemfile .rubocop.yml spec/
+expect "detect: Ruby with rubocop and spec" "$(tab 'rubocop\tbundle exec rubocop\nrspec\tbundle exec rspec')" "$(listin "$tmp/rb1")"
+kind rb2 Gemfile Rakefile test/
+expect "detect: Ruby with Rakefile and test" "$(tab 'rake test\tbundle exec rake test')" "$(listin "$tmp/rb2")"
+kind rb3 Gemfile
+listin "$tmp/rb3" >/dev/null; expect "detect: a bare Gemfile finds nothing" 3 $?
+kind ph1 composer.json
+printf '{"scripts":{"lint":"x","test":"y"}}' >"$tmp/ph1/composer.json"
+expect "detect: composer lint and test scripts" "$(tab 'lint\tcomposer run-script lint\ntest\tcomposer run-script test')" "$(listin "$tmp/ph1")"
+kind ph2 composer.json phpunit.xml.dist
+printf '{"name":"x"}' >"$tmp/ph2/composer.json"
+expect "detect: composer without scripts, phpunit.xml.dist" "$(tab 'phpunit\tvendor/bin/phpunit')" "$(listin "$tmp/ph2")"
+kind ex1 mix.exs
+expect "detect: mix.exs" "$(tab 'mix test\tmix test')" "$(listin "$tmp/ex1")"
+kind nd1 package.json Package.swift
+printf '{"scripts":{"lint":"x"}}' >"$tmp/nd1/package.json"
+expect "detect: Node is unchanged beside a new kind" "$(tab 'lint\tnpm run lint\nswift build\tswift build')" "$(listin "$tmp/nd1")"
+
+# a project in a subfolder
+sp="$tmp/mono"
+mkproj "$sp"
+mkdir -p "$sp/app/src/deep" "$sp/app/.agents" "$sp/other"
+: >"$sp/app/go.mod"
+expect "subfolder: found from a nested folder" "$(tab 'go vet\tgo vet ./...\ngo test\tgo test ./...')" "$(listin "$sp/app/src/deep")"
+expect "subfolder: not found from a sibling folder" "" "$(listin "$sp/other")"
+printf 'pwd; true\n' >"$sp/app/.agents/checks"
+expect "subfolder: .agents/checks wins over detection there" "$(tab 'pwd; true\tpwd; true')" "$(listin "$sp/app/src")"
+out=$(vin "$sp/app/src/deep"); rc=$?
+expect "subfolder: a run exits 0" 0 $rc
+has "subfolder: the run names the folder" "$out" "Checks from subfolder app."
+has "subfolder: checks run from that folder" "$out" "PASS"
+printf 'pwd >"$PWD/where"\n' >"$sp/app/.agents/checks"
+vin "$sp/app/src" >/dev/null
+expect "subfolder: the check ran in the subfolder" 0 "$([ -f "$sp/app/where" ]; echo $?)"
+mkdir -p "$sp/.agents"
+printf 'true\n' >"$sp/.agents/checks"
+expect "subfolder: a root with checks wins" "$(tab 'true\ttrue')" "$(listin "$sp/app/src")"
+out=$(vin "$sp/app/src"); lacks "subfolder: no subfolder line when the root wins" "$out" "subfolder"
+mkproj "$tmp/nothing"; mkdir -p "$tmp/nothing/a/b"
+listin "$tmp/nothing/a/b" >/dev/null; expect "subfolder: nothing found stays exit 3" 3 $?
+
 # ---- the Python files under the system Python 3.9 as well --------------------------------------------
 
 if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != /usr/bin/python3 ]; then
