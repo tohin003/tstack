@@ -68,8 +68,10 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
+import time
 
 HOME = os.path.expanduser("~")
 AGREEMENT = "~/.agents/modules/agreement/AGENTS.md"
@@ -86,7 +88,10 @@ RUNNERS = [("npx",), ("pnpm", "exec"), ("pnpm", "dlx"), ("pnpm",), ("yarn", "exe
 SECRET_READERS = set("cat less more head tail bat batcat nl tac strings xxd od hexdump base64 grep rg egrep fgrep "
                      "awk sed cut sort uniq diff open code vim vi nano jq yq".split())
 GREPLIKE = {"grep", "rg", "egrep", "fgrep", "jq", "yq"}  # the first word is a pattern or filter
-PATTERN_FLAGS = {"-e", "-f", "--regexp", "--file"}
+PATTERN_FLAGS = {"-e", "-f", "--regexp", "--file"}  # -f and --file name a file of patterns, which is read, so it is a file word
+# shortcut: 3 s for all glob expansion in one run, so the 10 s hook limit is never reached; raise it on a slow disk
+GLOB_SECONDS = float(os.environ.get("GUARD_GLOB_SECONDS", "3"))  # the variable is for the self-test
+glob_left = GLOB_SECONDS
 TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
 TEMPLATE_NAMES = ("example.env", "sample.env", "template.env")
 ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -363,21 +368,55 @@ def check_secrets(argv, cwd, ctx):
     if not ctx.secrets or name not in SECRET_READERS:
         return
     args = argv[1:]
-    # a word right after -e or -f of a grep-like tool is a search pattern: checked literally, never globbed
-    words = [(a, name in GREPLIKE and i > 0 and args[i - 1] in PATTERN_FLAGS)
-             for i, a in enumerate(args) if not a.startswith("-")]
+    # the word a -e or --regexp consumes is a search pattern: checked literally, never globbed
+    patterns, i = set(), 0
+    while name in GREPLIKE and i < len(args):
+        if args[i] in ("-e", "--regexp"):
+            patterns.add(i + 1)
+            i += 1
+        i += 1
+    words = [(a, i in patterns) for i, a in enumerate(args) if not a.startswith("-")]
     if name in GREPLIKE and not PATTERN_FLAGS & set(args):
         words = words[1:]  # the first word is the pattern, not a file
     for word, is_pattern in words:
         check_secret_file(word, cwd, ctx, "printing")
         full = expand(word, cwd)
         if full and not is_pattern and any(c in word for c in "*?["):  # the shell would expand it: check what it names
-            try:
-                # shortcut: only the first 1000 matches are checked, raise it if a secret ever hides behind more
-                for match in itertools.islice(glob.iglob(full), 1000):
-                    check_secret_file(match, cwd, ctx, "printing")
-            except (re.error, ValueError, OSError):  # a pattern or folder the walk cannot use names no match; keep checking the line
-                pass
+            for match in glob_matches(full):
+                check_secret_file(match, cwd, ctx, "printing")
+
+
+class GlobTimeout(Exception):
+    pass
+
+
+def stop_glob(*_):
+    raise GlobTimeout()
+
+
+def glob_matches(full):
+    """The first 1000 matches of a glob; none when the walk fails or the run's glob time is spent."""
+    global glob_left
+    if glob_left <= 0:
+        return []
+    timed = hasattr(signal, "setitimer")  # without SIGALRM the walk is not limited
+    old, start = None, time.monotonic()
+    try:
+        if timed:
+            old = signal.signal(signal.SIGALRM, stop_glob)
+            signal.setitimer(signal.ITIMER_REAL, glob_left)
+        try:
+            # shortcut: only the first 1000 matches are checked, raise it if a secret ever hides behind more
+            return list(itertools.islice(glob.iglob(full), 1000))
+        finally:
+            if timed:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+    except Exception:  # whatever the walk raised, the word names no match; the rest of the line is still checked
+        return []
+    finally:
+        if old is not None:
+            signal.signal(signal.SIGALRM, old)
+        glob_left -= time.monotonic() - start
 
 
 def check_rules(argv, cwd, ctx):

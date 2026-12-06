@@ -534,7 +534,7 @@ for d in 1 2 3 4; do
 done
 t0=$(date +%s)
 listin "$big" >/dev/null
-[ $(($(date +%s) - t0)) -le 20 ]
+[ $(($(date +%s) - t0)) -le 6 ]
 expect "monorepo: 6000 changed files in 4 folders are chosen quickly" 0 $?
 
 # ---- the Python files under the system Python 3.9 as well --------------------------------------------

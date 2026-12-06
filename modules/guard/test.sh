@@ -465,6 +465,21 @@ git push --force origin main'
   guard refuse 'grep -e foo .env*' "$tmp/globs"
   guard refuse 'grep -e foo -e bar .env*' "$tmp/globs"
   guard refuse "grep -e .env README.md; cat .env*" "$tmp/globs"
+  # -f and --file name a file to read, so a glob there is expanded; only -e and --regexp take a pattern
+  guard refuse 'jq -f .en? /dev/null' "$tmp/globs"
+  guard refuse 'grep -f .en* README.md' "$tmp/globs"
+  guard refuse 'rg --file .en? README.md' "$tmp/globs"
+  guard refuse 'grep -e -e .en?' "$tmp/globs"
+  guard refuse 'tail -f .env*' "$tmp/globs"
+  # a glob with a thousand parts must not raise out of the walk and let the rest of the line through
+  deep=$(python3 -c 'print("cat " + "*/" * 1100 + "; git push -f origin main")')
+  guard refuse "$deep" "$tmp/globs"
+  # the glob time budget: with it spent, a word counts as no match (no refusal, no crash), the rest of the line is checked
+  export GUARD_GLOB_SECONDS=0.000001
+  guard allow 'cat .en?' "$tmp/globs"
+  guard refuse 'cat */*/*/zz*; git push -f origin main' "$tmp/globs"
+  ok "a spent glob budget does not crash the guard" "! grep -q Traceback $tmp/err"
+  unset GUARD_GLOB_SECONDS
   # a folder with more files than the glob cap: no crash, and a secret among the matches is still refused
   if [ ! -d "$tmp/globs4" ]; then
     mkdir "$tmp/globs4" "$tmp/globs5"
