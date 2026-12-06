@@ -5,6 +5,7 @@
 # ask (exit 0, JSON on stdout) or refuse (exit 2). Every forbidden command line is data inside this
 # file; nothing is ever run. Touches nothing outside a temporary folder. Runs the whole suite under
 # python3 and, when it exists and differs, /usr/bin/python3. Exit 0 when every case passes.
+# The cases for --gemini and --agy (each tool's own input and answer format) are in dialect_suite.
 #   sh ~/.agents/modules/guard/test.sh
 
 set -u
@@ -89,6 +90,135 @@ printf '%s\n' '{"refuse":[{"cmd":"tofu"}]}' >"$tmp/home/.agents/guard.json"
 cp "$GP" "$tmp/broken/guard.py"; printf '%s\n' '{not json' >"$tmp/broken/rules.json"
 cp "$GP" "$tmp/broken2/guard.py"; printf '%s\n' '{"shared_branches":7,"refuse":"x","ask":[{"cmd":3}],"secrets":4}' >"$tmp/broken2/rules.json"
 mkdir -p "$tmp/own/scripts/agent" && : >"$tmp/own/scripts/agent/guard-bash.py"
+mkdir -p "$tmp/rel" && git init -q -b main "$tmp/rel/sub"
+
+# ---- other agents' formats: --gemini (BeforeTool) and --agy (PreToolUse) ----
+
+# dpayload <flag> <shell|read|other> <value> <cwd> [dir_path]: the JSON that tool would send
+dpayload() {
+  python3 -c '
+import json, sys
+flag, kind, value, cwd = sys.argv[1:5]
+dir_path = sys.argv[5] if len(sys.argv) > 5 else ""
+if flag == "--gemini":
+    name = {"shell": "run_shell_command", "read": "read_file", "other": "glob"}[kind]
+    inp = {"command": value} if kind == "shell" else {"file_path": value} if kind == "read" else {"pattern": value}
+    if dir_path:
+        inp["dir_path"] = dir_path
+    d = {"hook_event_name": "BeforeTool", "tool_name": name, "tool_input": inp, "cwd": cwd}
+else:
+    name = {"shell": "run_command", "read": "read_file", "other": "grep_search"}[kind]
+    arg = {"shell": "CommandLine", "read": "Path", "other": "Query"}[kind]
+    d = {"hookEventName": "PreToolUse", "toolCall": {"id": "t1", "name": name, "args": {arg: value}}, "cwd": cwd}
+print(json.dumps(d))' "$@"
+}
+
+# dguard <flag> <allow|ask|refuse> <shell|read|other> <value> [cwd] [dir_path]
+# Verdict as the tool reads it: --gemini refuses with exit 2 and asks with {"decision":"ask"};
+# --agy always exits 0 and answers {"decision":"deny"} or {"decision":"force_ask"}.
+dguard() {
+  local flag=$1 want=$2 got
+  dpayload "$flag" "$3" "$4" "${5:-$tmp}" "${6:-}" | env CLAUDE_PROJECT_DIR= HOME="$GHOME" "$PY" "$GP" "$flag" >"$tmp/out" 2>"$tmp/err"
+  RC=$?
+  got=$(python3 -c '
+import json, sys
+rc = int(sys.argv[1]); raw = open(sys.argv[2]).read()
+d = json.loads(raw) if raw.strip() else {}
+dec = d.get("decision")
+print("refuse" if rc == 2 or dec == "deny" else "ask" if dec in ("ask", "force_ask") else "error" if rc else "allow")' "$RC" "$tmp/out")
+  n=$((n + 1))
+  if [ "$got" != "$want" ]; then
+    fail=$((fail + 1))
+    echo "FAIL guard ($PY $flag): $3 wanted $want, got $got: $4 (in ${5:-$tmp} ${6:-})"
+  fi
+}
+
+# jshape <file> <python expression over d, the parsed JSON>: true when the output has that exact shape
+jshape() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if eval(sys.argv[2]) else 1)' "$1" "$2"; }
+
+dialect_suite() {
+  local f
+  for f in --gemini --agy; do
+    dguard $f refuse shell 'git push --force origin main'
+    dguard $f refuse shell 'cd infra && git push -f origin master'
+    dguard $f ask shell 'terraform apply'
+    dguard $f ask shell 'cd infra && terraform apply'
+    dguard $f allow shell 'ls -la'
+    dguard $f allow shell 'terraform plan'
+    dguard $f refuse shell 'cat .env'
+    dguard $f refuse shell 'rm -rf ~'
+    dguard $f refuse shell 'terraform apply && git push -f origin main'
+    dguard $f allow shell 'cat README.md'
+    dguard $f refuse read .env
+    dguard $f refuse read "$tmp/plain/.env"
+    dguard $f refuse read ../.env "$tmp/plain/src"
+    dguard $f allow read README.md
+    dguard $f allow read .env.example
+    dguard $f allow read .env "$tmp/own"
+    dguard $f refuse read infra/secrets/prod.env "$tmp/proj"
+    dguard $f allow read infra/secrets/prod.env "$tmp/plain"
+    dguard $f allow other .env
+    dguard $f allow shell 'git push --force origin main' "$tmp/own"
+    dguard $f refuse shell 'git push --force' "$tmp/onmain"
+    dguard $f allow shell 'git push --force' "$tmp/onfeat"
+    dguard $f refuse shell 'tofu plan' "$tmp/proj"
+    dguard $f allow shell 'tofu plan' "$tmp/plain"
+
+    # a harmless command prints nothing and exits 0
+    dpayload $f shell 'ls -la' "$tmp" | "$PY" "$GP" $f >"$tmp/out" 2>"$tmp/err"
+    ok "$f: a harmless command exits 0 with no output" "[ $? -eq 0 ] && [ ! -s $tmp/out ] && [ ! -s $tmp/err ]"
+    # Antigravity's input has no Claude-format command: without its flag nothing is read
+    if [ "$f" = --agy ]; then
+      dpayload $f shell 'git push -f origin main' "$tmp" | "$PY" "$GP" >"$tmp/out" 2>"$tmp/err"
+      ok "$f: without its flag the input is not read as a command" "[ $? -eq 0 ] && [ ! -s $tmp/out ]"
+    fi
+    # fails open on input it cannot read
+    echo 'not json' | "$PY" "$GP" $f >"$tmp/out" 2>"$tmp/err"
+    ok "$f: broken stdin allows" "[ $? -eq 0 ] && [ ! -s $tmp/out ]"
+    echo '[1,2]' | "$PY" "$GP" $f >"$tmp/out" 2>"$tmp/err"
+    ok "$f: a JSON list allows" "[ $? -eq 0 ] && [ ! -s $tmp/out ]"
+    echo '{"tool_name":"run_shell_command","toolCall":7,"tool_input":[1]}' | "$PY" "$GP" $f >"$tmp/out" 2>"$tmp/err"
+    ok "$f: input of the wrong shape allows" "[ $? -eq 0 ] && [ ! -s $tmp/out ]"
+    # an unknown flag is ignored
+    dpayload $f shell 'git push -f origin main' "$tmp" | "$PY" "$GP" --nonsense $f >"$tmp/out" 2>"$tmp/err"
+    ok "$f: an unknown flag next to it changes nothing" "[ -s $tmp/out ] || [ -s $tmp/err ]"
+  done
+
+  # --gemini: exit 2 with the reason on stderr; an ask is exit 0 with decision and systemMessage
+  dpayload --gemini shell 'git push -f origin main' "$tmp" | "$PY" "$GP" --gemini >"$tmp/out" 2>"$tmp/err"
+  ok "--gemini refusal: exit 2, one stderr line naming the agreement, no stdout" \
+    "[ $? -eq 2 ] && grep -q 'agreement/AGENTS.md' $tmp/err && grep -q 'tell the user' $tmp/err && [ \$(wc -l <$tmp/err) -eq 1 ] && [ ! -s $tmp/out ]"
+  dpayload --gemini shell 'terraform apply' "$tmp" | "$PY" "$GP" --gemini >"$tmp/out" 2>"$tmp/err"
+  ok "--gemini ask: exit 0, exactly decision and systemMessage" \
+    "[ $? -eq 0 ] && [ ! -s $tmp/err ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert sorted(d)==[\"decision\",\"systemMessage\"] and d[\"decision\"]==\"ask\" and \"terraform apply\" in d[\"systemMessage\"]' $tmp/out"
+  dguard --gemini refuse read .env
+  ok "--gemini secret read refusal names rule 1 and says reading" "grep -q 'rule 1 ' $tmp/err && grep -q 'reading the secret file' $tmp/err"
+  # dir_path is the folder the command is checked in
+  dguard --gemini refuse shell 'git push --force' "$tmp/onfeat" "$tmp/onmain"
+  dguard --gemini allow shell 'git push --force' "$tmp/onmain" "$tmp/onfeat"
+  dguard --gemini refuse shell 'tofu plan' "$tmp" "$tmp/proj"
+  dguard --gemini allow shell 'tofu plan' "$tmp/proj" "$tmp/plain"
+  dguard --gemini refuse shell 'cat .env' "$tmp" "$tmp/plain"
+  dguard --gemini allow shell 'git push --force' "$tmp" "$tmp/own"
+  dguard --gemini refuse shell 'git push --force' "$tmp/onfeat" "$tmp/onmain"
+  dguard --gemini refuse shell 'git push --force' "$tmp/rel" sub
+
+  # --agy: always exit 0 with JSON on stdout and nothing on stderr
+  dpayload --agy shell 'git push -f origin main' "$tmp" | "$PY" "$GP" --agy >"$tmp/out" 2>"$tmp/err"
+  ok "--agy refusal: exit 0, exactly decision deny and a reason naming the agreement, no stderr" \
+    "[ $? -eq 0 ] && [ ! -s $tmp/err ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert sorted(d)==[\"decision\",\"reason\"] and d[\"decision\"]==\"deny\" and \"agreement/AGENTS.md\" in d[\"reason\"] and \"tell the user\" in d[\"reason\"]' $tmp/out"
+  dpayload --agy shell 'terraform apply' "$tmp" | "$PY" "$GP" --agy >"$tmp/out" 2>"$tmp/err"
+  ok "--agy ask: exit 0, exactly decision force_ask and a reason" \
+    "[ $? -eq 0 ] && [ ! -s $tmp/err ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert sorted(d)==[\"decision\",\"reason\"] and d[\"decision\"]==\"force_ask\" and \"terraform apply\" in d[\"reason\"]' $tmp/out"
+  # a file read by view_file with AbsolutePath, and by read_file with AbsolutePath, is checked too
+  echo "{\"toolCall\":{\"name\":\"view_file\",\"args\":{\"AbsolutePath\":\"$tmp/plain/.env\"}},\"cwd\":\"$tmp\"}" | "$PY" "$GP" --agy >"$tmp/out" 2>"$tmp/err"
+  ok "--agy view_file of a secret is refused" "jshape $tmp/out 'd[\"decision\"]==\"deny\"'"
+  echo "{\"toolCall\":{\"name\":\"view_file\",\"args\":{\"AbsolutePath\":\"$tmp/plain/src/a.txt\"}},\"cwd\":\"$tmp\"}" | "$PY" "$GP" --agy >"$tmp/out" 2>"$tmp/err"
+  ok "--agy view_file of an ordinary file is allowed" "[ ! -s $tmp/out ]"
+  # Claude and Codex keep their formats whatever the other tables hold
+  run 'git push -f origin main' "$tmp"
+  ok "no flag: still exit 2 and stderr" "[ $RC -eq 2 ] && [ -s $tmp/err ] && [ ! -s $tmp/out ]"
+}
 
 suite() {
   # ---- ported from hooks/test-hooks.sh ----
@@ -326,11 +456,13 @@ git push --force origin main'
 }
 
 suite
+dialect_suite
 alt=/usr/bin/python3
 if [ -x "$alt" ] && [ "$(command -v python3)" != "$alt" ] && "$alt" -c 'import sys' 2>/dev/null; then
   echo "also running under $alt ($($alt -c 'import sys; print(sys.version.split()[0])'))"
   PY=$alt
   suite
+  dialect_suite
 fi
 
 echo "$((n - fail)) of $n guard cases passed"
