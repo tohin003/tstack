@@ -38,5 +38,6 @@
     {"cmd": "gh", "args": ["release", "create"], "why": "it publishes a release"},
     {"cmd": "gh", "args": ["repo", "delete"], "why": "it deletes a repository"}
   ],
-  "secrets": [".env", ".env.*", "*.pem", "*.key", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".netrc", ".pgpass", "credentials.json"]
+  "secrets": [".env", ".env.*", "*.pem", "*.key", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".netrc", ".pgpass", "credentials.json",
+    "*.env", ".envrc", "credentials", ".git-credentials", ".pypirc", ".dev.vars", "*.p12", "*.pfx", "*.jks", "*.keystore"]
 }

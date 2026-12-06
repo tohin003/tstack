@@ -1,8 +1,10 @@
 #!/bin/sh
 # ~/.agents/modules/verify/session-note.sh: tells the agent at session start which checks the project has.
 #
-# SessionStart hook for Claude Code, Codex, Gemini CLI and the Antigravity CLI (agy). It reads and
-# drops the hook JSON on stdin. In a git repository that has no scripts/agent/session-context.sh of its own (that script has its own
+# SessionStart hook for Claude Code, Codex, Gemini CLI and the Antigravity CLI (agy). It reads the
+# hook JSON on stdin for `cwd`, the project folder, and works from there (Antigravity runs hooks from
+# the folder of its hooks.json, not the project); without python3 or a usable `cwd` it stays in the
+# current folder. In a git repository that has no scripts/agent/session-context.sh of its own (that script has its own
 # status line), it asks `verify --list` for the project's checks and, when there are any, prints
 # one line naming them. Otherwise it prints nothing. It only lists, never runs a check, and always
 # exits 0.
@@ -15,7 +17,7 @@
 #
 # To switch it off, run `~/.agents/setup disable verify`.
 
-cat >/dev/null 2>&1
+input=$(cat 2>/dev/null)
 
 # The agent is chosen by one flag (an unknown flag, and --codex, are ignored).
 dialect=
@@ -41,6 +43,16 @@ while [ -L "$self" ]; do
   case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
 done
 here=$(cd "$(dirname "$self")" 2>/dev/null && pwd) || exit 0
+
+if command -v python3 >/dev/null 2>&1; then
+  dir=$(printf '%s' "$input" | python3 -c 'import json, sys
+try:
+    d = json.load(sys.stdin).get("cwd")
+except Exception:
+    d = None
+print(d if isinstance(d, str) else "")' 2>/dev/null)
+  [ -n "$dir" ] && cd "$dir" 2>/dev/null
+fi
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 [ -n "$root" ] || exit 0

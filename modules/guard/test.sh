@@ -73,13 +73,13 @@ ok() {
 mkrepo() { # mkrepo <dir> [guard.json text]
   git init -q -b main "$1"
   mkdir -p "$1/scripts/server" "$1/infra/secrets" "$1/src" "$1/.agents"
-  : >"$1/scripts/server/ship.sh"; : >"$1/infra/secrets/prod.env"; : >"$1/.env"; : >"$1/.env.example"; : >"$1/src/a.txt"
+  : >"$1/scripts/server/ship.sh"; : >"$1/infra/secrets/prod.conf"; : >"$1/.env"; : >"$1/.env.example"; : >"$1/src/a.txt"
   if [ $# -gt 1 ]; then printf '%s\n' "$2" >"$1/.agents/guard.json"; fi
 }
 
 git init -q -b main "$tmp/onmain"
 git init -q -b feat/x "$tmp/onfeat"
-mkrepo "$tmp/proj" '{"refuse":[{"cmd":"tofu"},{"run":"scripts/server/*"}],"ask":[{"cmd":"make","args":["deploy"]}],"secrets":[".env","infra/secrets/*.env"],"shared_branches":["next"]}'
+mkrepo "$tmp/proj" '{"refuse":[{"cmd":"tofu"},{"run":"scripts/server/*"}],"ask":[{"cmd":"make","args":["deploy"]}],"secrets":[".env","infra/secrets/*.conf"],"shared_branches":["next"]}'
 mkrepo "$tmp/plain"
 mkrepo "$tmp/bad" '{not json'
 mkrepo "$tmp/partial" '{"refuse":[{"cmd":5},"x",{"cmd":"tofu","run":"a"},{"cmd":"tofu","why":"state is shared"}],"ask":7,"secrets":[3,".env"],"shared_branches":"next"}'
@@ -109,11 +109,15 @@ if flag == "--gemini":
 else:
     name = {"shell": "run_command", "read": "read_file", "other": "grep_search"}[kind]
     arg = {"shell": "CommandLine", "read": "Path", "other": "Query"}[kind]
-    d = {"hookEventName": "PreToolUse", "toolCall": {"id": "t1", "name": name, "args": {arg: value}}, "cwd": cwd}
+    args = {arg: value}
+    if dir_path:
+        args["Cwd"] = dir_path
+    d = {"hookEventName": "PreToolUse", "toolCall": {"id": "t1", "name": name, "args": args}, "cwd": cwd}
 print(json.dumps(d))' "$@"
 }
 
 # dguard <flag> <allow|ask|refuse> <shell|read|other> <value> [cwd] [dir_path]
+# dir_path is --gemini's tool_input.dir_path or --agy's toolCall.args.Cwd.
 # Verdict as the tool reads it: --gemini refuses with exit 2 and asks with {"decision":"ask"};
 # --agy always exits 0 and answers {"decision":"deny"} or {"decision":"force_ask"}.
 dguard() {
@@ -155,8 +159,8 @@ dialect_suite() {
     dguard $f allow read README.md
     dguard $f allow read .env.example
     dguard $f allow read .env "$tmp/own"
-    dguard $f refuse read infra/secrets/prod.env "$tmp/proj"
-    dguard $f allow read infra/secrets/prod.env "$tmp/plain"
+    dguard $f refuse read infra/secrets/prod.conf "$tmp/proj"
+    dguard $f allow read infra/secrets/prod.conf "$tmp/plain"
     dguard $f allow other .env
     dguard $f allow shell 'git push --force origin main' "$tmp/own"
     dguard $f refuse shell 'git push --force' "$tmp/onmain"
@@ -202,6 +206,15 @@ dialect_suite() {
   dguard --gemini allow shell 'git push --force' "$tmp" "$tmp/own"
   dguard --gemini refuse shell 'git push --force' "$tmp/onfeat" "$tmp/onmain"
   dguard --gemini refuse shell 'git push --force' "$tmp/rel" sub
+
+  # Antigravity runs the hook from another folder and sends the command's folder as args.Cwd
+  dguard --agy refuse shell 'tofu plan' "$tmp" "$tmp/proj"
+  dguard --agy allow shell 'tofu plan' "$tmp" "$tmp/plain"
+  dguard --agy allow shell 'tofu plan' "$tmp/proj" "$tmp/plain"
+  dguard --agy refuse shell 'cat infra/secrets/prod.conf' "$tmp" "$tmp/proj"
+  dguard --agy allow shell 'cat infra/secrets/prod.conf' "$tmp" "$tmp/plain"
+  dguard --agy refuse shell 'git push --force' "$tmp/onfeat" "$tmp/onmain"
+  dguard --agy refuse shell 'git push --force' "$tmp/rel" sub
 
   # --agy: always exit 0 with JSON on stdout and nothing on stderr
   dpayload --agy shell 'git push -f origin main' "$tmp" | "$PY" "$GP" --agy >"$tmp/out" 2>"$tmp/err"
@@ -344,7 +357,8 @@ git push --force origin main'
     "python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); h=d[\"hookSpecificOutput\"]; assert h[\"hookEventName\"]==\"PreToolUse\" and h[\"permissionDecision\"]==\"ask\" and h[\"permissionDecisionReason\"]' $tmp/out"
   EXTRA="--codex"
   guard refuse 'terraform apply'
-  ok "--codex ask is a refusal that says to ask the user" "grep -q 'ask the user' $tmp/err && [ ! -s $tmp/out ]"
+  ok "--codex ask is a refusal that says to give the user the command" \
+    "grep -q 'does not unblock it: give the user the exact command to run in their own terminal' $tmp/err && ! grep -q 'confirm it' $tmp/err && [ ! -s $tmp/out ]"
   guard allow 'terraform plan'
   EXTRA=""
 
@@ -365,9 +379,9 @@ git push --force origin main'
   guard refuse './scripts/server/ship.sh' "$tmp/proj"
   guard refuse 'bash scripts/server/ship.sh' "$tmp/proj"
   guard refuse 'cd scripts/server && ./ship.sh' "$tmp/proj"
-  guard refuse 'head -n 3 infra/secrets/prod.env' "$tmp/proj"
+  guard refuse 'head -n 3 infra/secrets/prod.conf' "$tmp/proj"
   guard refuse 'cat ../.env' "$tmp/proj/src"
-  guard refuse 'cd .. && cat infra/secrets/prod.env' "$tmp/proj/src"
+  guard refuse 'cd .. && cat infra/secrets/prod.conf' "$tmp/proj/src"
   guard refuse 'cat < .env' "$tmp/proj"
   guard refuse 'grep -e KEY .env' "$tmp/proj"
   guard refuse 'sh -c "tofu plan"' "$tmp/proj"
@@ -380,7 +394,7 @@ git push --force origin main'
 
   # the same commands in a repository without that file
   for d in tofu\ plan ./scripts/server/ship.sh bash\ scripts/server/ship.sh cd\ scripts/server\ \&\&\ ./ship.sh \
-    head\ -n\ 3\ infra/secrets/prod.env git\ push\ -f\ origin\ next make\ deploy \
+    head\ -n\ 3\ infra/secrets/prod.conf git\ push\ -f\ origin\ next make\ deploy \
     cat\ scripts/server/ship.sh cat\ .env.example grep\ -r\ KEY\ src make\ build ls\ infra/secrets; do
     guard allow "$d" "$tmp/plain"
   done
@@ -396,12 +410,44 @@ git push --force origin main'
     guard refuse 'cat certs/site.pem' "$d"
     guard refuse 'tail credentials.json' "$d"
     guard allow 'cat .env.example' "$d"
+    guard refuse 'cat config/prod.env' "$d"
+    guard allow 'cat example.env' "$d"
+    guard refuse 'cat .envrc' "$d"
+    guard refuse 'cat ~/.aws/credentials' "$d"
+    guard allow 'cat credentials.md' "$d"
+    guard refuse 'strings app.keystore' "$d"
+    guard allow 'strings app.keystore.md' "$d"
+    guard refuse 'jq . credentials.json' "$d"
+    guard refuse 'yq . credentials.json' "$d"
+    guard allow 'jq .env package.json' "$d"
     guard allow 'grep .env README.md' "$d"
     guard allow 'source .env' "$d"
     guard allow '. ./.env' "$d"
     guard allow 'export X="$(cat .env)"' "$d"
     guard allow 'cat ~/.ssh/id_ed25519.pub' "$d"
   done
+
+  # a shell glob is expanded in the command's folder; each match is checked
+  mkdir -p "$tmp/globs/sub" "$tmp/globs2" "$tmp/globs3"
+  : >"$tmp/globs/.env"; : >"$tmp/globs/id_rsa"; : >"$tmp/globs/a.pem"; : >"$tmp/globs/b.md"; : >"$tmp/globs/sub/c.key"
+  : >"$tmp/globs2/.env.example"; : >"$tmp/globs2/b.md"
+  : >"$tmp/globs3/x.txt"
+  guard refuse 'cat .env*' "$tmp/globs"
+  guard refuse 'cat *.pem' "$tmp/globs"
+  guard refuse 'head -n 2 ./?.pem' "$tmp/globs"
+  guard refuse 'cat [a].pem' "$tmp/globs"
+  guard refuse 'cat sub/*' "$tmp/globs"
+  guard refuse 'cat id_r*' "$tmp/globs"
+  guard refuse "cat $tmp/globs/.env*" "$tmp"
+  guard refuse 'cd globs && cat .env*' "$tmp"
+  guard allow 'cat *.md' "$tmp/globs"
+  guard allow 'cat .env*' "$tmp/globs2"
+  guard allow 'cat *' "$tmp/globs2"
+  guard allow 'cat *.txt' "$tmp/globs3"
+  guard allow 'cat .env*' "$tmp/globs3"
+  guard allow 'grep -r foo *' "$tmp/globs2"
+  guard refuse 'jq . *.pem' "$tmp/globs"
+
   run 'cat .env' "$tmp"
   ok "a secret refusal names rule 1 and says printing" "grep -q 'rule 1 ' $tmp/err && grep -q 'printing the secret file' $tmp/err"
   run 'git push -f origin main' "$tmp"
@@ -417,8 +463,8 @@ git push --force origin main'
   read_guard allow .env.example "$tmp"
   read_guard allow "$tmp/plain/src/a.txt" "$tmp/plain"
   read_guard allow .env "$tmp/own"
-  read_guard refuse infra/secrets/prod.env "$tmp/proj"
-  read_guard allow infra/secrets/prod.env "$tmp/plain"
+  read_guard refuse infra/secrets/prod.conf "$tmp/proj"
+  read_guard allow infra/secrets/prod.conf "$tmp/plain"
   # a tool that is neither Bash nor Read is left alone
   n=$((n + 1))
   if ! echo '{"tool_name":"Edit","tool_input":{"file_path":".env"},"cwd":"/tmp"}' | CLAUDE_PROJECT_DIR= "$PY" "$GP" 2>/dev/null; then

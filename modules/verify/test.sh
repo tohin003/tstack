@@ -165,6 +165,9 @@ dialect_gate_suite() { # dialect_gate_suite <python> <tag>
     dgate $f allow "asked once for this tree" "{\"cwd\":\"$repo\"}"
     echo "x = 2" >"$repo/app.py"
     dgate $f "$want" "a new tree asks again" "{\"cwd\":\"$repo\"}"
+    r="$tmp/dg-$tag$f-u"; mkrepo "$r"; echo "x = 1" >"$r/app.py"
+    out=$(cd "$tmp" && printf '{"cwd":"%s"}' "$r" | "$py" "$here/stop-gate.py" $f 2>/dev/null)
+    has "stop gate ($tag $f) answers about the repo in cwd, run from an unrelated folder" "$out" "app.py"
     r="$tmp/dg-$tag$f-k"; mkrepo "$r"; echo "x = 1" >"$r/app.py"
     dgate $f "$want" "the other tool's active key does not allow" "{\"cwd\":\"$r\",\"$([ "$f" = --agy ] && echo stop_hook_active || echo continuationActive)\":true}"
   done
@@ -174,6 +177,9 @@ dialect_gate_suite() { # dialect_gate_suite <python> <tag>
     dgate "$f" allow "no write in a Claude transcript allows" "{\"cwd\":\"$r\",\"transcript_path\":\"$tmp/$tag-dro.jsonl\"}"
     dgate "$f" "block decision,reason" "no transcript asks in Claude's format" "{\"cwd\":\"$r\"}"
     dgate "$f" allow "stop_hook_active allows" "{\"cwd\":\"$r\",\"stop_hook_active\":true}"
+    r="$tmp/dg-$tag-u$f"; mkrepo "$r"; echo "x = 1" >"$r/app.py"
+    out=$(cd "$tmp" && printf '{"cwd":"%s"}' "$r" | "$py" "$here/stop-gate.py" $f 2>/dev/null)
+    has "stop gate ($tag ${f:-plain}) answers about the repo in cwd, run from an unrelated folder" "$out" "app.py"
   done
 }
 
@@ -211,7 +217,8 @@ printf 'i=0; while [ $i -lt 30 ]; do echo line-$i; i=$((i+1)); done; exit 1\n' >
 out=$(vin "$r")
 has "verify: last line of the tail" "$out" "line-29"
 has "verify: first line of the 20" "$out" "line-10"
-lacks "verify: older lines are cut" "$out" "line-9"$'\n'
+lacks "verify: older lines are cut" "$out" "line-9
+"
 
 # CI=1, stdin closed
 printf 'test "$CI" = 1 && ! read x\n' >"$r/.agents/checks"
@@ -242,11 +249,11 @@ t="$tmp/slow"
 mkrepo "$t"
 mkdir "$t/.agents"
 printf 'sleep 28.7; true\n' >"$t/.agents/checks"
-SECONDS=0
+t0=$(date +%s)
 out=$(vin "$t" --timeout 1); rc=$?
 expect "verify: a timed-out check exits 1" 1 $rc
 has "verify: TIMEOUT row" "$out" "TIMEOUT"
-[ "$SECONDS" -lt 15 ]
+[ $(($(date +%s) - t0)) -lt 15 ]
 expect "verify: the sleeping check was cut short" 0 $?
 if command -v pgrep >/dev/null 2>&1; then
   pgrep -f 'sleep 28.7' >/dev/null
@@ -260,7 +267,9 @@ e="$tmp/empty"
 mkrepo "$e"
 out=$(vin "$e"); rc=$?
 expect "verify: no checks exits 3" 3 $rc
-has "verify: no checks says how to declare them" "$out" ".agents/checks"
+has "verify: no checks says nothing was verified" "$out" "nothing was verified"
+has "verify: no checks says to add the file only when asked" "$out" "add that file only when the user asks"
+lacks "verify: no checks does not tell the agent to declare them" "$out" "Declare"
 [ ! -e "$(gitdir_of "$e")/agent-global/verify.json" ]
 expect "verify: no checks writes no record" 0 $?
 out=$(vin "$e" --list); rc=$?
@@ -441,10 +450,12 @@ sp="$tmp/mono"
 mkproj "$sp"
 mkdir -p "$sp/app/src/deep" "$sp/app/.agents" "$sp/other"
 : >"$sp/app/go.mod"
-expect "subfolder: found from a nested folder" "$(tab 'go vet\tgo vet ./...\ngo test\tgo test ./...')" "$(listin "$sp/app/src/deep")"
+git -C "$sp" add -A && git -C "$sp" commit -q -m init   # nothing changed: the current folder decides
+expect "subfolder: found from a nested folder" "$(tab 'app: go vet\tgo vet ./...\napp: go test\tgo test ./...')" "$(listin "$sp/app/src/deep")"
 expect "subfolder: not found from a sibling folder" "" "$(listin "$sp/other")"
 printf 'pwd; true\n' >"$sp/app/.agents/checks"
-expect "subfolder: .agents/checks wins over detection there" "$(tab 'pwd; true\tpwd; true')" "$(listin "$sp/app/src")"
+git -C "$sp" add -A && git -C "$sp" commit -q -m checks
+expect "subfolder: .agents/checks wins over detection there" "$(tab 'app: pwd; true\tpwd; true')" "$(listin "$sp/app/src")"
 out=$(vin "$sp/app/src/deep"); rc=$?
 expect "subfolder: a run exits 0" 0 $rc
 has "subfolder: the run names the folder" "$out" "Checks from subfolder app."
@@ -459,6 +470,46 @@ out=$(vin "$sp/app/src"); lacks "subfolder: no subfolder line when the root wins
 mkproj "$tmp/nothing"; mkdir -p "$tmp/nothing/a/b"
 listin "$tmp/nothing/a/b" >/dev/null; expect "subfolder: nothing found stays exit 3" 3 $?
 
+# monorepo: the changed files decide
+m="$tmp/mono2"
+mkrepo "$m"
+mkdir -p "$m/web/src/deep" "$m/web/.agents" "$m/api/.agents" "$m/docs"
+printf 'pwd >ran.txt\n' >"$m/web/.agents/checks"
+printf 'pwd >ran.txt\n' >"$m/api/.agents/checks"
+: >"$m/web/src/a.py" && : >"$m/api/b.py"
+git -C "$m" add -A && git -C "$m" commit -q -m init
+W="$(tab 'web: pwd >ran.txt\tpwd >ran.txt')" A="$(tab 'api: pwd >ran.txt\tpwd >ran.txt')"
+expect "monorepo: root session, nothing changed, nothing found" "" "$(listin "$m")"
+echo 1 >>"$m/web/src/deep/new.py"
+expect "monorepo: root session, change in web gives web's checks" "$W" "$(listin "$m")"
+git -C "$m" add -A && git -C "$m" commit -q -m web
+echo 1 >>"$m/api/b.py"
+expect "monorepo: session in web, change only in api gives api's checks" "$A" "$(listin "$m/web/src")"
+expect "monorepo: root session, change in api gives api's checks" "$A" "$(listin "$m")"
+echo 1 >>"$m/docs/x.py"
+expect "monorepo: a change in a folder without checks leads nowhere, api still decides" "$A" "$(listin "$m/web")"
+echo 1 >>"$m/web/src/a.py"
+expect "monorepo: changes in both give both, sorted" "$A
+$W" "$(listin "$m")"
+out=$(vin "$m/docs"); rc=$?
+expect "monorepo: both folders' checks pass" 0 $rc
+has "monorepo: the line names every folder" "$out" "Checks from subfolders api, web."
+has "monorepo: progress lines carry the folder" "$out" "[2/2] web: pwd >ran.txt"
+has "monorepo: the table carries the folder" "$out" "api: pwd >ran.txt"
+expect "monorepo: api's check ran in api" "$m/api" "$(cat "$m/api/ran.txt")"
+expect "monorepo: web's check ran in web" "$m/web" "$(cat "$m/web/ran.txt")"
+expect "monorepo: the record names the folders" "api: pwd >ran.txt|web: pwd >ran.txt" "$(jget "$(gitdir_of "$m")/agent-global/verify.json" '"|".join(c["name"] for c in d["checks"])')"
+expect "monorepo: the record passes when every check passed" pass "$(jget "$(gitdir_of "$m")/agent-global/verify.json" 'd["result"]')"
+printf 'false\n' >"$m/api/.agents/checks"
+vin "$m" >/dev/null; rc=$?
+expect "monorepo: one failing folder fails the run" 1 $rc
+expect "monorepo: and the record" fail "$(jget "$(gitdir_of "$m")/agent-global/verify.json" 'd["result"]')"
+git -C "$m" checkout -q -- . && git -C "$m" clean -q -fd
+echo 1 >>"$m/README.py"
+expect "monorepo: a change at the root leads nowhere, the current folder decides" "$W" "$(listin "$m/web/src")"
+mkdir "$m/.agents" && printf 'true\n' >"$m/.agents/checks"
+expect "monorepo: a root with checks ignores subfolders" "$(tab 'true\ttrue')" "$(listin "$m")"
+
 # ---- the Python files under the system Python 3.9 as well --------------------------------------------
 
 if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != /usr/bin/python3 ]; then
@@ -472,15 +523,15 @@ fi
 
 # ---- session note -----------------------------------------------------------------------------------
 
-note() { (cd "$1" && sh "$NOTE" <<<'{"hook":"SessionStart"}' 2>&1); }
+note() { (cd "$1" && printf '%s' '{"hook":"SessionStart"}' | sh "$NOTE" 2>&1); }
 nr="$tmp/note"
 mkrepo "$nr"
 mkdir "$nr/.agents"
 printf 'true\nfalse\n' >"$nr/.agents/checks"
 want='Checks for this project: true, false. Run ~/.agents/modules/verify/verify before you report code as done.'
-SECONDS=0
+t0=$(date +%s)
 expect "note: one line naming the checks" "$want" "$(note "$nr")"
-[ "$SECONDS" -le 2 ]
+[ $(($(date +%s) - t0)) -le 2 ]
 expect "note: finishes within two seconds" 0 $?
 ln -s "$NOTE" "$tmp/linked-note.sh"
 expect "note: works through a symlink" "$want" "$(cd "$nr" && sh "$tmp/linked-note.sh" </dev/null 2>&1)"
@@ -491,7 +542,7 @@ mkrepo "$nr-own"; mkdir -p "$nr-own/.agents" "$nr-own/scripts/agent"; printf 'tr
 
 # The note in the other agents' formats: --gemini and --agy wrap the same line in that tool's JSON;
 # --codex and an unknown flag leave it plain.
-dnote() { (cd "$1" && sh "$NOTE" $2 <<<'{"hook":"SessionStart"}' 2>&1); }
+dnote() { (cd "$1" && printf '%s' '{"hook":"SessionStart"}' | sh "$NOTE" $2 2>&1); }
 unwrap() { # unwrap <flag>: the line inside the JSON on stdin, after checking the exact keys
   python3 -c '
 import json, sys
@@ -515,6 +566,14 @@ done
 expect "note --codex: plain line" "$want" "$(dnote "$nr" --codex)"
 expect "note: an unknown flag leaves the line plain" "$want" "$(dnote "$nr" --nonsense)"
 expect "note --gemini --nonsense: still JSON" "$want" "$(dnote "$nr" "--nonsense --gemini" | unwrap --gemini)"
+# Antigravity runs hooks from another folder and sends the project folder as cwd on stdin.
+for f in "" --codex --gemini --agy; do
+  got=$(cd "$tmp" && printf '{"cwd":"%s"}' "$nr" | sh "$NOTE" $f 2>&1)
+  case $f in --gemini | --agy) got=$(printf '%s' "$got" | unwrap $f) ;; esac
+  expect "note ${f:-plain}: cwd on stdin names that project's checks, from an unrelated folder" "$want" "$got"
+done
+expect "note: an unusable cwd stays in the current folder" "$want" "$(cd "$nr" && printf '{"cwd":"%s/nope"}' "$tmp" | sh "$NOTE" 2>&1)"
+expect "note: a cwd that is not a string stays in the current folder" "$want" "$(cd "$nr" && printf '{"cwd":3}' | sh "$NOTE" 2>&1)"
 mkdir -p "$nr/scripts/agent"
 : >"$nr/scripts/agent/session-context.sh"
 expect "note: nothing when the project has its own session script" "" "$(note "$nr")"

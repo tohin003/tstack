@@ -10,14 +10,15 @@ printed. The agent is chosen by one flag, and an unknown flag is ignored:
          allowed. Allow: exit 0, no output. Refuse: the reason on stderr, exit 2. Ask: one JSON object on
          stdout ({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision":
          "ask", ...}}), exit 0.
-  --codex  Codex, PreToolUse: the same input and refusal. Codex cannot ask, so an ask becomes a
-         refusal that tells the agent to stop and ask the user.
+  --codex  Codex, PreToolUse: the same input and refusal. Codex cannot ask, and the guard keeps no memory
+         of a yes, so an ask becomes a refusal that tells the agent to give the user the exact command
+         to run in their own terminal.
   --gemini Gemini CLI, BeforeTool. {"tool_name": "run_shell_command", "tool_input": {"command": "...",
          "dir_path": "..."}, "cwd": "..."}; a dir_path is the folder the command is checked in.
          "read_file" ({"file_path": "..."}) is the file read. Refuse: stderr and exit 2. Ask: exit 0
          and {"decision": "ask", "systemMessage": "..."} (the CLI's source handles "ask"; its docs do not list it).
   --agy    Antigravity CLI, PreToolUse. {"toolCall": {"name": "run_command", "args": {"CommandLine":
-         "..."}}, "cwd": "..."}; "read_file" (args.Path) and "view_file" (args.AbsolutePath) read a
+         "..."}}, "cwd": "..."}; args.Cwd, when sent, is the folder the command is checked in. "read_file" (args.Path) and "view_file" (args.AbsolutePath) read a
          file. Always exit 0 with JSON on stdout: refuse {"decision": "deny", "reason": "..."}, ask
          {"decision": "force_ask", "reason": "..."} (force_ask, since "ask" can be answered from
          the tool's "always allow" cache). Allow: no output.
@@ -38,10 +39,13 @@ malformed rule in a good file, is ignored; the built-ins always stay.
   "refuse": rules; a match refuses.
   "ask": rules; a match makes the tool ask the human.
   "secrets": globs for secret files; printing one with cat, grep, head and the like, or opening it
-             with the Read tool, is refused (rule 1 of the agreement). The default globs (.env, keys,
-             .netrc ...) live in rules.json, so every repository is covered without a project file;
-             a project adds its own. A name ending in .example, .sample, .template or .dist never
-             matches. Loading a secret into a command (source .env) is not printing it and is allowed.
+             with the Read tool, is refused (rule 1 of the agreement). A shell glob in the command
+             (cat .env*) is expanded against the command's folder and every match is checked. The
+             default globs (.env, *.env, .envrc, keys, certificates and keystores, .netrc, .pgpass,
+             credentials, .git-credentials, .pypirc, .dev.vars ...) live in rules.json, so every
+             repository is covered without a project file; a project adds its own. A name ending in
+             .example, .sample, .template or .dist, and example.env, sample.env and template.env,
+             never match. Loading a secret into a command (source .env) is not printing it and is allowed.
 A rule is {"cmd": "terraform", "args": ["apply"], "unless": ["--dry-run"], "why": "..."}: a simple
 command with that name (after wrappers and package runners such as npx or pnpm exec) whose
 arguments contain every "args" word, in order; any "unless" word among the arguments stops the
@@ -58,6 +62,7 @@ To switch it off: ~/.agents/setup disable guard
 """
 
 import fnmatch
+import glob
 import json
 import os
 import re
@@ -78,10 +83,11 @@ RUNNERS = [("npx",), ("pnpm", "exec"), ("pnpm", "dlx"), ("pnpm",), ("yarn", "exe
            ("bun", "x"), ("bun",), ("bunx",), ("npm", "exec"), ("uvx",), ("uv", "run"), ("poetry", "run"),
            ("pipx", "run")]
 SECRET_READERS = set("cat less more head tail bat batcat nl tac strings xxd od hexdump base64 grep rg egrep fgrep "
-                     "awk sed cut sort uniq diff open code vim vi nano".split())
-GREPLIKE = {"grep", "rg", "egrep", "fgrep"}
+                     "awk sed cut sort uniq diff open code vim vi nano jq yq".split())
+GREPLIKE = {"grep", "rg", "egrep", "fgrep", "jq", "yq"}  # the first word is a pattern or filter
 PATTERN_FLAGS = {"-e", "-f", "--regexp", "--file"}
 TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
+TEMPLATE_NAMES = ("example.env", "sample.env", "template.env")
 ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(?:(['\"])([^'\"\n]+)\1|\\?([A-Za-z_][A-Za-z0-9_.-]*))")
 NEWLINE = "\x1f"  # stands for a line break while the command is split into words
@@ -339,7 +345,7 @@ def describe(argv, rule):
 
 def secret_hit(word, cwd, root, glob):
     base = os.path.basename(word)
-    if base.endswith(TEMPLATE_SUFFIXES):
+    if base.endswith(TEMPLATE_SUFFIXES) or base in TEMPLATE_NAMES:
         return False
     rel = rel_to_root(word, cwd, root)
     return fnmatch.fnmatch(base, glob) or (rel is not None and fnmatch.fnmatch(rel, glob))
@@ -360,6 +366,9 @@ def check_secrets(argv, cwd, ctx):
         words = words[1:]  # the first word is the pattern, not a file
     for word in words:
         check_secret_file(word, cwd, ctx, "printing")
+        if any(c in word for c in "*?[") and expand(word, cwd):  # the shell would expand it: check what it names
+            for match in glob.glob(expand(word, cwd)):
+                check_secret_file(match, cwd, ctx, "printing")
 
 
 def check_rules(argv, cwd, ctx):
@@ -475,8 +484,8 @@ def human_reason(what):
 
 def codex_ask(what):  # Codex cannot ask: the ask becomes a refusal
     return to_stderr("Refused by the working agreement (rule 3 in %s): %s needs the user's approval and this tool "
-                     "cannot ask. Stop and ask the user to run the command or to confirm it. Do not look for "
-                     "another way to run it." % (AGREEMENT, what))
+                     "cannot ask. A yes in the chat does not unblock it: give the user the exact command to run "
+                     "in their own terminal. Do not look for another way to run it." % (AGREEMENT, what))
 
 
 DIALECTS = {
@@ -492,7 +501,7 @@ DIALECTS = {
         "ask": lambda what: to_stdout({"decision": "ask", "systemMessage": human_reason(what)})},
     "--agy": {
         "tool": ("toolCall", "name"),
-        "tools": {"run_command": (SHELL, (("toolCall", "args", "CommandLine"),), None),
+        "tools": {"run_command": (SHELL, (("toolCall", "args", "CommandLine"),), ("toolCall", "args", "Cwd")),
                   "read_file": (READ, (("toolCall", "args", "Path"), ("toolCall", "args", "AbsolutePath")), None),
                   "view_file": (READ, (("toolCall", "args", "AbsolutePath"), ("toolCall", "args", "Path")), None)},
         "refuse": lambda msg: to_stdout({"decision": "deny", "reason": msg}),

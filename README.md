@@ -26,10 +26,10 @@ A project's own setup, where there is one, always wins over this one.
 | `roles` | `builder`, `builder-fast`, `builder-light`, `reviewer`, `verifier` as subagents for Claude Code (Codex gets all but `builder-fast` and `builder-light`). |
 | `advisor` | The session the user talks to is the advisor; workers write the code. A worker sheet (model and effort per kind of slice) loaded into Claude's `CLAUDE.md`, and a gate that refuses the advisor's own code edits past a few lines in one file. Off for one session with `AGENTS_ADVISOR=off`, for one project with a `.agents/advisor-off` file; a project with its own guard (`scripts/agent/guard-bash.py`) is skipped. |
 | `guard` | A hook that refuses, or asks you about, shell commands the agreement forbids, and refuses printing or reading a secret file (`.env`, key files, `.netrc`). Its rules are data in `rules.json`; a project adds its own in `.agents/guard.json`. |
-| `verify` | `modules/verify/verify` runs a project's checks and records the result for the exact tree. The stop gate reads that record. A project lists its checks in `.agents/checks`; without that file `verify` finds them for Node, Python, Rust, Go, Swift, Gradle, Maven, .NET, Dart and Flutter, Ruby, PHP, Elixir and Makefiles, at the root or in the subfolder you are in. |
+| `verify` | `modules/verify/verify` runs a project's checks and records the result for the exact tree. The stop gate reads that record. A project lists its checks in `.agents/checks`; without that file `verify` finds them for Node, Python, Rust, Go, Swift, Gradle, Maven, .NET, Dart and Flutter, Ruby, PHP, Elixir and Makefiles, at the root, or else in the subfolders your changes are in. |
 | `lessons` | `LESSONS.md`, a session-start reminder when lessons wait, and the `agent-retro` skill. |
 | `pstack` | The pstack plugin and its role models, set to the agreement's tiers. |
-| `truthstone` | The Truthstone plugin (AgentGuard under its current name). |
+| `truthstone` | The Truthstone plugin (AgentGuard under its current name). Switched off in this repository: `setup enable truthstone` turns it on. |
 | `code-graph` | Refreshes a project's code-review-graph after each edit. |
 | `project-setup` | The `agent-project-setup` skill, which gives a project its own layer. |
 
@@ -132,14 +132,18 @@ time `setup` changes a `settings.json` or a Codex `config.toml` it keeps a copy 
 ## Common changes
 
 - **Switch a part off.** `~/.agents/setup disable <module>`. To remove it for good, delete its
-  folder and run `~/.agents/setup apply`.
+  folder and run `~/.agents/setup apply`. The switch is a `.disabled` file in the module folder,
+  and git tracks it: once committed and pulled, the module is off on every machine.
 - **Edit a rule, a role or a guard pattern.** Edit the file in its module. Links mean every profile
-  sees the change at once; no `apply` is needed unless you added or renamed a file.
+  sees the change at once; no `apply` is needed unless you added or renamed a file, or edited a
+  Claude role in `roles/claude-pinned/`. Its single-model copy in `roles/claude-inherit/` is
+  rebuilt only by `apply`, and `check` fails while a copy is stale.
 - **Add a guard rule.** Everywhere: `modules/guard/rules.json`. One project: `.agents/guard.json` in
   that project. Add a case to `modules/guard/test.sh`.
 - **Tell verify what a project's checks are.** Put one command per line in `.agents/checks` in that
-  project. Without it, `verify` works them out from `package.json`, `pyproject.toml`, `Cargo.toml`,
-  `go.mod` or a `Makefile`.
+  project. Without it, `verify` works them out from the project's build files (the `verify` row
+  above lists the kinds). Where only subfolders have checks, it runs those of every folder your
+  uncommitted changes are in, or of the folder you are in when nothing has changed.
 - **Add a profile.** Add it to `profiles.json`, then `setup apply` and `setup install-plugins`.
 - **Add a tool.** See "Which tool gets what": one line of kind `other` in `profiles.json`.
 - **Change which files count as secret.** Everywhere: `secrets` in `modules/guard/rules.json`. One
@@ -166,14 +170,20 @@ git clone https://github.com/tohin003/tstack.git ~/.agents   # needs git, python
 ~/.agents/setup check
 ```
 
+Start each tool, and each account of it, once before `setup apply`, so that its folder exists.
+`setup status` must then list every tool you use; `apply` says so when it finds none. Run
+`setup apply` again after you add a tool or an account.
+
 If `~/.agents` is already there, do not delete it: `git init -b main`, add the remote, `git fetch`,
 then `git checkout -t origin/main`. A profile that exists on one machine only still goes in
 `profiles.json`; the other machine skips it. To carry a change across, commit and push it here
-when the user asks, then `git -C ~/.agents pull` and `setup apply` on the other machine.
+when the user asks, then `git -C ~/.agents pull --rebase --autostash` and `setup apply` on the
+other machine. Sessions on every machine add lines to `modules/lessons/LESSONS.md`, so a plain
+`pull` stops on that file. Settle a conflict in its Inbox by keeping both sides' lines.
 
 ## One-time steps
 
-- **Codex.** Run `/hooks` once in each home (`codex` and `codex-p`) and trust the hooks listed.
+- **Codex.** Run `/hooks` once in each Codex home (here `~/.codex` and `~/.codex-personal`) and trust the hooks listed.
   Until then they do not run. Trust is by content, so do it again after a change to the Codex hooks.
 - **Claude Code.** Nothing is required. `/hooks` shows the entries.
 
@@ -181,7 +191,16 @@ when the user asks, then `git -C ~/.agents pull` and `setup apply` on the other 
 
 - The guard is a seat belt against mistakes, not a sandbox. It reads a command line; it cannot see
   inside a script, a variable or `$(...)`. For secret files it checks the shell and the tool that
-  reads one file; a search tool that prints matching lines is not checked.
+  reads one file; a search tool that prints matching lines is not checked. In Codex it cannot ask,
+  so an "ask" is a refusal there and you run the command yourself.
+- A secret is known by its file name (`.env`, `*.pem`, `*.key`, `credentials.json` and the rest of
+  `secrets` in `modules/guard/rules.json`). A harmless file with such a name is refused too; names
+  ending in `.example`, `.sample`, `.template` or `.dist` are let through.
+- Gemini CLI is told to read `AGENTS.md` through `context.fileName` in its `settings.json`. If you
+  had put `"AGENTS.md"` there yourself, `setup disable agreement` takes it out; and a `fileName`
+  that is one string, not a list, is reported and left alone.
+- An Antigravity `hooks.json` that is not ours is reported and left alone, so tstack's hooks do not
+  run there until you move it away.
 - Without a verify record, the stop gate reads the transcript, which only Claude Code provides. In
   Codex, Gemini CLI and Antigravity it then goes by the git state alone and may ask once even
   though a check ran.
