@@ -553,9 +553,15 @@ def build(ctx, dry, prepare):
     return profiles
 
 
+NO_PROFILES = "No tool folder from profiles.json exists yet. Start each tool once, then run `setup apply` again."
+
+
 def report(ctx, profiles, check):
     """Print the differences; return how many things need attention."""
     n = len(ctx.problems)
+    if not profiles and ctx.specs:
+        print(NO_PROFILES)
+        n += 1
     if ctx.problems:
         print("modules:")
         for msg in ctx.problems:
@@ -615,7 +621,10 @@ def cmd_status(ctx, args):
         text = "invalid: " + m.error if m.error else m.manifest.get("description", "")
         print("  %s  %-3s  %s" % (m.name.ljust(width), "on" if m.on else "off", text))
     print("Profiles")
-    for p in build(ctx, True, False):
+    profiles = build(ctx, True, False)
+    if not profiles and ctx.specs:
+        print("  " + NO_PROFILES)
+    for p in profiles:
         count = len(p.out)
         print("  %s %s: %s" % (p.kind, p.dir, "ok" if not count else "%d difference(s)" % count))
     return 0

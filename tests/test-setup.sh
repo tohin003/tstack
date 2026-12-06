@@ -646,7 +646,7 @@ GEN="$H/.agents/.generated/antigravity/.gemini/config/hooks.json"
 runo apply
 t "antigravity: hooks.json links to the generated file" islink "$H/.gemini/config/hooks.json" "$GEN"
 t "antigravity: generated file in the exact schema" jsel "$GEN" 'd == {"tstack": {
-  "PreToolUse": [{"matcher": "^(run_command|read_file)$", "hooks": [{"type": "command", "command": E["GUARD_agy"], "timeout": 10}]}],
+  "PreToolUse": [{"matcher": "^(run_command|view_file|read_file)$", "hooks": [{"type": "command", "command": E["GUARD_agy"], "timeout": 10}]}],
   "SessionStart": [{"type": "command", "command": E["NOTE_agy"], "timeout": 10}, {"type": "command", "command": E["VNOTE_agy"], "timeout": 10}],
   "Stop": [{"type": "command", "command": E["STOP_agy"], "timeout": 15}]}}'
 runo disable guard
@@ -705,6 +705,40 @@ rm -rf "$M/roles"
 runo apply
 t "deleted roles module: its links are gone" test ! -L "$H/.claude/agents/builder.md"
 t "deleted roles module: codex links are gone" test "$(find "$H"/.codex* -maxdepth 2 -name 'builder.toml' | wc -l | tr -d ' ')" -eq 0
+
+# ---------------------------------------------------------------------------------------------
+echo "-- no profile folder yet"
+mkhome
+rmdir "$H/.claude/plugins" 2>/dev/null; rm -rf "$H/.claude" "$H/.claude-b" "$H/.codex" "$H/.codex-clean" "$H/.gemini" "$H/.kiro" "$H/.amp" "$H/.copilot"
+NOPROF="No tool folder from profiles.json exists yet. Start each tool once, then run \`setup apply\` again."
+runo apply
+t "no profile folder: apply says so" has "$OUT" "$NOPROF"
+t "no profile folder: apply exits 1" test "$RC" -eq 1
+t "no profile folder: apply counts one thing" has "$OUT" "1 thing(s) need attention."
+runo check
+t "no profile folder: check says so" has "$OUT" "$NOPROF"
+t "no profile folder: check exits 1" test "$RC" -eq 1
+runo status
+t "no profile folder: status says so" has "$OUT" "$NOPROF"
+mkdir -p "$H/.amp"
+runo apply
+t "one profile folder: no such line" hasnt "$OUT" "No tool folder"
+t "one profile folder: apply exits 0" test "$RC" -eq 0
+
+# ---------------------------------------------------------------------------------------------
+echo "-- roles module test"
+mkhome
+cp -R "$SRC/modules/roles" "$WORK/roles$N"
+t "roles test passes on the real copies" sh "$WORK/roles$N/test.sh"
+printf 'extra\n' >>"$WORK/roles$N/claude-pinned/builder.md"
+out=$(sh "$WORK/roles$N/test.sh" 2>&1); rc=$?
+t "roles test fails on a changed pinned role" test "$rc" -ne 0
+t "roles test names the stale copy" has "$out" "claude-inherit/builder.md differs"
+t "roles test says to run apply" has "$out" "run ~/.agents/setup apply"
+rm "$WORK/roles$N/claude-pinned/verifier.md"; touch "$WORK/roles$N/claude-pinned/new.md"
+out=$(sh "$WORK/roles$N/test.sh" 2>&1)
+t "roles test names a copy with no pinned role" has "$out" "claude-inherit/verifier.md has no claude-pinned role"
+t "roles test names a pinned role with no copy" has "$out" "claude-inherit/new.md is missing"
 
 echo
 echo "$PASS of $TOTAL setup cases passed"

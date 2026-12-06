@@ -1,6 +1,7 @@
 {
   "description": "The five roles as subagents: builder, builder-fast, builder-light, reviewer, verifier.",
   "prepare": "prepare",
+  "test": "test.sh",
   "targets": {
     "claude": {
       "links": [

@@ -39,7 +39,7 @@
       "hooks": [
         {
           "event": "PreToolUse",
-          "matcher": "^(run_command|read_file)$",
+          "matcher": "^(run_command|view_file|read_file)$",
           "run": "guard.py",
           "args": "--agy",
           "timeout": 10
