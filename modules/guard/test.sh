@@ -433,9 +433,15 @@ git push --force origin main'
   : >"$tmp/globs2/.env.example"; : >"$tmp/globs2/b.md"
   : >"$tmp/globs3/x.txt"
   guard refuse 'cat .env*' "$tmp/globs"
+  # these four name a secret literally, so they pass without expansion; the next four need it
   guard refuse 'cat *.pem' "$tmp/globs"
   guard refuse 'head -n 2 ./?.pem' "$tmp/globs"
   guard refuse 'cat [a].pem' "$tmp/globs"
+  guard refuse 'jq . *.pem' "$tmp/globs"
+  guard refuse 'cat *.p[e]m' "$tmp/globs"
+  guard refuse 'head -n 2 ./?.p[e]m' "$tmp/globs"
+  guard refuse 'cat [a].pe[m]' "$tmp/globs"
+  guard refuse 'jq . *.p[e]m' "$tmp/globs"
   guard refuse 'cat sub/*' "$tmp/globs"
   guard refuse 'cat id_r*' "$tmp/globs"
   guard refuse "cat $tmp/globs/.env*" "$tmp"
@@ -446,7 +452,28 @@ git push --force origin main'
   guard allow 'cat *.txt' "$tmp/globs3"
   guard allow 'cat .env*' "$tmp/globs3"
   guard allow 'grep -r foo *' "$tmp/globs2"
-  guard refuse 'jq . *.pem' "$tmp/globs"
+  # a pattern the glob walk cannot use must not stop the rest of the line from being checked
+  guard refuse "cat '[z-a]'; git push -f origin main" "$tmp/globs"
+  guard refuse "sed 's/[a-z0-9_-.]//g' README.md && cat .env" "$tmp/globs"
+  n=$((n + 1))
+  python3 -c 'import json; print(json.dumps({"tool_name":"Bash","tool_input":{"command":"cat a\x00b/*; git push -f origin main"},"cwd":"."}))' |
+    env CLAUDE_PROJECT_DIR= HOME="$GHOME" "$PY" "$GP" >"$tmp/out" 2>"$tmp/err"
+  RC=$?
+  if [ "$RC" -ne 2 ]; then fail=$((fail + 1)); echo "FAIL guard ($PY): a NUL byte in a glob word let the line through (rc $RC)"; fi
+  # a search pattern after -e or -f is not a file: .* names .env only when it is globbed
+  guard allow "grep -e '.*' README.md" "$tmp/globs"
+  guard refuse 'grep -e foo .env*' "$tmp/globs"
+  guard refuse 'grep -e foo -e bar .env*' "$tmp/globs"
+  guard refuse "grep -e .env README.md; cat .env*" "$tmp/globs"
+  # a folder with more files than the glob cap: no crash, and a secret among the matches is still refused
+  if [ ! -d "$tmp/globs4" ]; then
+    mkdir "$tmp/globs4" "$tmp/globs5"
+    python3 -c 'import sys
+for d, ext in ((sys.argv[1] + "/globs4", "pem"), (sys.argv[1] + "/globs5", "txt")):
+    for i in range(1500): open("%s/f%04d.%s" % (d, i, ext), "w").close()' "$tmp"
+  fi
+  guard refuse 'cat f*' "$tmp/globs4"
+  guard allow 'cat f*' "$tmp/globs5"
 
   run 'cat .env' "$tmp"
   ok "a secret refusal names rule 1 and says printing" "grep -q 'rule 1 ' $tmp/err && grep -q 'printing the secret file' $tmp/err"

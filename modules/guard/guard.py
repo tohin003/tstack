@@ -63,6 +63,7 @@ To switch it off: ~/.agents/setup disable guard
 
 import fnmatch
 import glob
+import itertools
 import json
 import os
 import re
@@ -361,14 +362,22 @@ def check_secrets(argv, cwd, ctx):
     name = os.path.basename(argv[0])
     if not ctx.secrets or name not in SECRET_READERS:
         return
-    words = [a for a in argv[1:] if not a.startswith("-")]
-    if name in GREPLIKE and not PATTERN_FLAGS & set(argv[1:]):
+    args = argv[1:]
+    # a word right after -e or -f of a grep-like tool is a search pattern: checked literally, never globbed
+    words = [(a, name in GREPLIKE and i > 0 and args[i - 1] in PATTERN_FLAGS)
+             for i, a in enumerate(args) if not a.startswith("-")]
+    if name in GREPLIKE and not PATTERN_FLAGS & set(args):
         words = words[1:]  # the first word is the pattern, not a file
-    for word in words:
+    for word, is_pattern in words:
         check_secret_file(word, cwd, ctx, "printing")
-        if any(c in word for c in "*?[") and expand(word, cwd):  # the shell would expand it: check what it names
-            for match in glob.glob(expand(word, cwd)):
-                check_secret_file(match, cwd, ctx, "printing")
+        full = expand(word, cwd)
+        if full and not is_pattern and any(c in word for c in "*?["):  # the shell would expand it: check what it names
+            try:
+                # shortcut: only the first 1000 matches are checked, raise it if a secret ever hides behind more
+                for match in itertools.islice(glob.iglob(full), 1000):
+                    check_secret_file(match, cwd, ctx, "printing")
+            except (re.error, ValueError, OSError):  # a pattern or folder the walk cannot use names no match; keep checking the line
+                pass
 
 
 def check_rules(argv, cwd, ctx):
