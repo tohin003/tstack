@@ -14,8 +14,9 @@ and exit 0, which blocks the call and tells the model to delegate it to a worker
 It allows without counting when: the call comes from a subagent (the hook JSON has a non-empty
 agent_id, which Claude Code sends only inside a subagent); the environment has AGENTS_ADVISOR=off;
 there is no session_id; the target is not code; or the project has opted out with a file
-.agents/advisor-off, or has its own agent setup (a scripts/agent/ folder, the convention guard.py
-and stop-gate.py follow), at its root: the git root, or outside git the git root of the cwd, or the
+.agents/advisor-off, or has its own guard (scripts/agent/guard-bash.py, the marker guard.py
+follows; an unrelated scripts/agent/ folder does not count), at its root: the git root, or outside
+git the git root of the cwd, or the
 cwd itself when that is not in a repository. Whether a file is code is treestate.is_code from the
 verify module, on the repository-relative path inside git. Outside git it must also have a known
 source extension (SOURCE_EXT), so scratch pages, settings.json and data files never count.
@@ -138,7 +139,7 @@ def main():
     target = os.path.realpath(os.path.join(cwd, os.path.expanduser(path)))
     code, name, root = classify(target, cwd)
     if not code or os.path.exists(os.path.join(root, ".agents", "advisor-off")) \
-            or os.path.isdir(os.path.join(root, "scripts", "agent")):
+            or os.path.isfile(os.path.join(root, "scripts", "agent", "guard-bash.py")):
         return 0
     spath = state_path(session)
     files, lines = load(spath)

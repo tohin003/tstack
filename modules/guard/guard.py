@@ -3,7 +3,9 @@
 
 PreToolUse hook for the shell tool, in Claude Code (settings.json) and in Codex (hooks.json, with
 --codex). Both send JSON on stdin with {"tool_input": {"command": "..."}, "cwd": "..."}; the
-command may be a list of words. Exit 0 with no output allows the command. A refusal prints the
+command may be a list of words. Claude Code's Read tool ({"tool_name": "Read", "tool_input":
+{"file_path": "..."}}) is checked too, for secret files only; any other tool without a command is
+allowed. Exit 0 with no output allows the command. A refusal prints the
 reason on stderr and exits 2; both tools then block the call and show the reason to the model. An
 ask prints one JSON object on stdout ({"hookSpecificOutput": {"hookEventName": "PreToolUse",
 "permissionDecision": "ask", ...}}) and exits 0; the tool then asks the human. Codex cannot ask, so
@@ -23,8 +25,11 @@ malformed rule in a good file, is ignored; the built-ins always stay.
   "shared_branches": branch names that may not be force-pushed or deleted.
   "refuse": rules; a match refuses.
   "ask": rules; a match makes the tool ask the human.
-  "secrets": globs for secret files; printing one with cat, grep, head and the like is refused. A
-             name ending in .example, .sample, .template or .dist never matches.
+  "secrets": globs for secret files; printing one with cat, grep, head and the like, or opening it
+             with the Read tool, is refused (rule 1 of the agreement). The default globs (.env, keys,
+             .netrc ...) live in rules.json, so every repository is covered without a project file;
+             a project adds its own. A name ending in .example, .sample, .template or .dist never
+             matches. Loading a secret into a command (source .env) is not printing it and is allowed.
 A rule is {"cmd": "terraform", "args": ["apply"], "unless": ["--dry-run"], "why": "..."}: a simple
 command with that name (after wrappers and package runners such as npx or pnpm exec) whose
 arguments contain every "args" word, in order; any "unless" word among the arguments stops the
@@ -76,7 +81,9 @@ COMMIT_VALUE_FLAGS = set("mFCctSu")
 
 
 class Refuse(Exception):
-    pass
+    def __init__(self, message, rule="2 or 3"):
+        super().__init__(message)
+        self.rule = rule
 
 
 class Rules:
@@ -326,6 +333,12 @@ def secret_hit(word, cwd, root, glob):
     return fnmatch.fnmatch(base, glob) or (rel is not None and fnmatch.fnmatch(rel, glob))
 
 
+def check_secret_file(word, cwd, ctx, verb):
+    for glob, root in ctx.secrets:
+        if secret_hit(word, cwd, root, glob):
+            raise Refuse("%s the secret file '%s' (matches '%s')" % (verb, word, glob), rule="1")
+
+
 def check_secrets(argv, cwd, ctx):
     name = os.path.basename(argv[0])
     if not ctx.secrets or name not in SECRET_READERS:
@@ -334,9 +347,7 @@ def check_secrets(argv, cwd, ctx):
     if name in GREPLIKE and not PATTERN_FLAGS & set(argv[1:]):
         words = words[1:]  # the first word is the pattern, not a file
     for word in words:
-        for glob, root in ctx.secrets:
-            if secret_hit(word, cwd, root, glob):
-                raise Refuse("printing the secret file '%s' (matches '%s')" % (word, glob))
+        check_secret_file(word, cwd, ctx, "printing")
 
 
 def check_rules(argv, cwd, ctx):
@@ -435,7 +446,9 @@ def main():
     command = tool_input.get("command", data.get("command"))
     if isinstance(command, list):
         command = shlex.join(str(c) for c in command)
-    if not isinstance(command, str) or not command.strip():
+    read = tool_input.get("file_path") if data.get("tool_name") == "Read" else None
+    read = read if isinstance(read, str) and read else None
+    if not read and (not isinstance(command, str) or not command.strip()):
         return 0
     cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else os.getcwd()
     if has_project_guard(os.environ.get("CLAUDE_PROJECT_DIR") or cwd) or has_project_guard(cwd):
@@ -446,9 +459,12 @@ def main():
         ctx = Rules()
         ctx.shared = set(DEFAULT_SHARED)
     try:
-        check_line(command, cwd, ctx)
+        if read:
+            check_secret_file(read, cwd, ctx, "reading")
+        else:
+            check_line(command, cwd, ctx)
     except Refuse as r:
-        sys.stderr.write("Refused by the working agreement (rule 2 or 3 in %s): %s.%s\n" % (AGREEMENT, r, TAIL))
+        sys.stderr.write("Refused by the working agreement (rule %s in %s): %s.%s\n" % (r.rule, AGREEMENT, r, TAIL))
         return 2
     if not ctx.asks:
         return 0

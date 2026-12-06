@@ -70,7 +70,8 @@ ok() {
 }
 
 mkdir -p "$tmp/state" "$tmp/nogit" "$tmp/nogit-off/.agents"
-git init -q "$tmp/own" && mkdir -p "$tmp/own/scripts/agent" "$tmp/own/src"
+git init -q "$tmp/own" && mkdir -p "$tmp/own/scripts/agent" "$tmp/own/src" && : >"$tmp/own/scripts/agent/guard-bash.py"
+git init -q "$tmp/unrel" && mkdir -p "$tmp/unrel/scripts/agent" "$tmp/unrel/src"
 git init -q "$tmp/repo"
 git init -q "$tmp/optout" && mkdir -p "$tmp/optout/.agents" "$tmp/optout/src" && : >"$tmp/optout/.agents/advisor-off"
 : >"$tmp/nogit-off/.agents/advisor-off"
@@ -137,8 +138,9 @@ suite() {
   gate allow "$s-o" Write "$tmp/nogit/data.csv" 40 "$tmp/nogit"
   gate deny "$s-o" Write "$tmp/nogit/x.py" 40 "$tmp/nogit"
   ok "the deny reason does not tell a single-model profile to pass a model" "! grep -q 'passing the model and effort' $tmp/out"
-  # a project with its own agent setup steps aside
+  # a project with its own guard steps aside; an unrelated scripts/agent/ folder does not
   gate allow "$s-p" Write "$tmp/own/src/big.py" 40 "$tmp/own"
+  gate deny "$s-p2" Write "$tmp/unrel/src/big.py" 40 "$tmp/unrel"
   # a cwd in an opted-out repo covers a .py written outside git
   gate allow "$s-q" Write "$tmp/nogit/x.py" 40 "$tmp/optout"
   gate allow "$s-q" Write "$tmp/nogit/y.py" 40 "$tmp/own"

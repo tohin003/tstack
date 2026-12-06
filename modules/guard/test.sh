@@ -34,6 +34,20 @@ verdict() {
   fi
 }
 
+# read_guard <allow|refuse> <file_path> [cwd]: the same verdicts for a Read tool call
+read_guard() {
+  local want=$1 got
+  python3 -c 'import json,sys; print(json.dumps({"tool_name":"Read","tool_input":{"file_path":sys.argv[1]},"cwd":sys.argv[2]}))' "$2" "${3:-$tmp}" |
+    env CLAUDE_PROJECT_DIR= HOME="$GHOME" "$PY" "$GP" >"$tmp/out" 2>"$tmp/err"
+  RC=$?
+  got=$(verdict)
+  n=$((n + 1))
+  if [ "$got" != "$want" ]; then
+    fail=$((fail + 1))
+    echo "FAIL guard ($PY): Read wanted $want, got $got: $2 (in $3)"
+  fi
+}
+
 # guard <allow|ask|refuse> <command> [cwd]
 guard() {
   local want=$1 cmd=$2 cwd=${3:-$tmp} got
@@ -236,11 +250,50 @@ git push --force origin main'
 
   # the same commands in a repository without that file
   for d in tofu\ plan ./scripts/server/ship.sh bash\ scripts/server/ship.sh cd\ scripts/server\ \&\&\ ./ship.sh \
-    cat\ .env head\ -n\ 3\ infra/secrets/prod.env grep\ KEY\ .env git\ push\ -f\ origin\ next make\ deploy \
+    head\ -n\ 3\ infra/secrets/prod.env git\ push\ -f\ origin\ next make\ deploy \
     cat\ scripts/server/ship.sh cat\ .env.example grep\ -r\ KEY\ src make\ build ls\ infra/secrets; do
     guard allow "$d" "$tmp/plain"
   done
   guard refuse 'git push -f origin main' "$tmp/plain"
+
+  # ---- secrets: the default globs in rules.json, in any repository and outside one ----
+  for d in "$tmp" "$tmp/plain" "$tmp/plain/src"; do
+    guard refuse 'cat .env' "$d"
+    guard refuse 'cat .env.local' "$d"
+    guard refuse 'head config/server.key' "$d"
+    guard refuse 'grep FOO .env' "$d"
+    guard refuse 'cat ~/.ssh/id_ed25519' "$d"
+    guard refuse 'cat certs/site.pem' "$d"
+    guard refuse 'tail credentials.json' "$d"
+    guard allow 'cat .env.example' "$d"
+    guard allow 'grep .env README.md' "$d"
+    guard allow 'source .env' "$d"
+    guard allow '. ./.env' "$d"
+    guard allow 'export X="$(cat .env)"' "$d"
+    guard allow 'cat ~/.ssh/id_ed25519.pub' "$d"
+  done
+  run 'cat .env' "$tmp"
+  ok "a secret refusal names rule 1 and says printing" "grep -q 'rule 1 ' $tmp/err && grep -q 'printing the secret file' $tmp/err"
+  run 'git push -f origin main' "$tmp"
+  ok "a branch refusal still says rule 2 or 3" "grep -q 'rule 2 or 3' $tmp/err"
+
+  # ---- the Read tool ----
+  read_guard refuse .env "$tmp"
+  ok "a Read refusal names rule 1 and says reading" "grep -q 'rule 1 ' $tmp/err && grep -q 'reading the secret file' $tmp/err"
+  read_guard refuse "$tmp/plain/.env" "$tmp"
+  read_guard refuse ../.env "$tmp/plain/src"
+  read_guard refuse ~/.ssh/id_rsa "$tmp"
+  read_guard allow README.md "$tmp"
+  read_guard allow .env.example "$tmp"
+  read_guard allow "$tmp/plain/src/a.txt" "$tmp/plain"
+  read_guard allow .env "$tmp/own"
+  read_guard refuse infra/secrets/prod.env "$tmp/proj"
+  read_guard allow infra/secrets/prod.env "$tmp/plain"
+  # a tool that is neither Bash nor Read is left alone
+  n=$((n + 1))
+  if ! echo '{"tool_name":"Edit","tool_input":{"file_path":".env"},"cwd":"/tmp"}' | CLAUDE_PROJECT_DIR= "$PY" "$GP" 2>/dev/null; then
+    fail=$((fail + 1)); echo "FAIL guard ($PY): Edit of a secret file is not checked"
+  fi
 
   # a malformed file or rule is ignored; the built-ins stay
   guard allow 'tofu plan' "$tmp/bad"
