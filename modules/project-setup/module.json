@@ -1,0 +1,13 @@
+{
+  "description": "A skill that gives a project its own layer: rules, area guides, checks and guard rules.",
+  "targets": {
+    "claude": {
+      "links": [
+        {
+          "from": "skills/agent-project-setup",
+          "to": "skills/agent-project-setup"
+        }
+      ]
+    }
+  }
+}

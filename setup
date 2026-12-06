@@ -1,0 +1,672 @@
+#!/usr/bin/env python3
+"""setup: the command for tstack, the shared agent setup in ~/.agents. It makes every agent
+profile match the modules in ~/.agents/modules that are switched on.
+
+  setup [--home DIR] status | apply | check | enable <module> | disable <module> | install-plugins
+
+README.md ("How a module works", "What setup owns") is the contract. Standard library only;
+runs on Python 3.9 and newer.
+"""
+import glob
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+USAGE = ("usage: setup [--home DIR] status | apply | check | install-plugins"
+         " | enable <module> | disable <module>")
+OWN_LINE = "@~/.agents/modules/"  # a line of ours starts with this
+OWN_HOOK = "/.agents/modules/"  # a hook command of ours contains this
+BACKUP = ".before-agents-setup"
+HOOK_PY = ('f="$HOME/.agents/modules/%s/%s"; [ -f "$f" ] && command -v python3 >/dev/null 2>&1'
+           ' && exec python3 "$f"%s; cat >/dev/null; exit 0')
+HOOK_SH = 'f="$HOME/.agents/modules/%s/%s"; [ -f "$f" ] && exec sh "$f"%s; cat >/dev/null; exit 0'
+
+
+def expand(path, home):
+    return home + path[1:] if path == "~" or path.startswith("~/") else path
+
+
+def read_json(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def read_text(path):
+    """The file's text, or '' when there is no file. Raises OSError for a file that cannot be read."""
+    try:
+        with open(path, newline="", encoding="utf-8", errors="surrogateescape") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return ""
+
+
+def write_text(path, text, backup=False):
+    """Every file setup edits is written here: through symlinks, atomically, keeping the mode."""
+    real = os.path.realpath(path)
+    os.makedirs(os.path.dirname(real), exist_ok=True)
+    if backup and os.path.exists(real) and not os.path.exists(real + BACKUP):
+        shutil.copy2(real, real + BACKUP)
+    tmp = real + ".tmp-agents-setup"
+    with open(tmp, "w", newline="", encoding="utf-8", errors="surrogateescape") as fh:
+        fh.write(text)
+    if os.path.exists(real):
+        shutil.copymode(real, tmp)
+    os.replace(tmp, real)
+
+
+def write_json(path, data, backup=True):
+    """A settings file: also keeps a one-time copy of what was there."""
+    write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", backup)
+
+
+def make_link(dest, target):
+    if os.path.islink(dest):
+        os.unlink(dest)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    os.symlink(target, dest)
+
+
+def remove_file(path):
+    os.unlink(path)
+    try:
+        os.rmdir(os.path.dirname(path))
+    except OSError:
+        pass
+
+
+class Module:
+    def __init__(self, ctx, name):
+        self.name = name
+        self.dir = os.path.join(ctx.mods_dir, name)
+        self.on = not os.path.exists(os.path.join(self.dir, ".disabled"))
+        self.error = None
+        self.manifest = {}
+        try:
+            data = read_json(os.path.join(self.dir, "module.json"))
+            if not isinstance(data, dict):
+                raise ValueError("not a JSON object")
+            self.manifest = data
+        except (OSError, ValueError) as err:
+            self.error = str(err)
+            ctx.problems.append("module %s: module.json is not usable (%s)" % (name, err))
+
+    def target(self, kind):
+        targets = self.manifest.get("targets")
+        entry = targets.get(kind) if isinstance(targets, dict) else None
+        return entry if isinstance(entry, dict) else {}
+
+
+class Ctx:
+    def __init__(self, home):
+        self.home = home
+        self.agents = os.path.join(home, ".agents")
+        self.mods_dir = os.path.join(self.agents, "modules")
+        self.env = dict(os.environ, HOME=home)
+        self.dry = True
+        self.problems = []
+        self.modules = {}
+        if os.path.isdir(self.mods_dir):
+            for name in sorted(os.listdir(self.mods_dir)):
+                if os.path.isfile(os.path.join(self.mods_dir, name, "module.json")):
+                    self.modules[name] = Module(self, name)
+        try:
+            self.specs = read_json(os.path.join(self.agents, "profiles.json"))["profiles"]
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            sys.stderr.write("setup: cannot read %s/profiles.json: %s\n" % (self.agents, err))
+            sys.exit(1)
+
+
+# ---- what each entry type asks for (collect) and what it owns (own) -------------------------
+
+def c_links(p, m, e):
+    frm = e["from"].replace("{variant}", p.variant)
+    matches = sorted(glob.glob(os.path.join(glob.escape(m.dir), frm)))
+    if not matches:
+        p.problem("module %s: from %r matches nothing" % (m.name, frm))
+    fallback = os.path.join(p.dir, e["fallback_to"]) if e.get("fallback_to") else None
+    for src in matches:
+        to = os.path.join(p.dir, e["to"], os.path.basename(src)) if e["to"].endswith("/") \
+            else os.path.join(p.dir, e["to"])
+        p.links.append((os.path.normpath(to), src, fallback))
+
+
+def c_lines(p, m, e):
+    text = e["text"].replace("{variant}", p.variant)
+    texts = p.lines.setdefault(e["file"], [])
+    if text not in texts:
+        texts.append(text)
+
+
+def hook_group(m, e):
+    run, args = e["run"], (" " + e["args"]) if e.get("args") else ""
+    command = (HOOK_PY if run.endswith(".py") else HOOK_SH) % (m.name, run, args)
+    hook = {"type": "command", "command": command, "timeout": e.get("timeout", 10)}
+    if e.get("status"):
+        hook["statusMessage"] = e["status"]
+    group = {"matcher": e["matcher"]} if e.get("matcher") else {}
+    group["hooks"] = [hook]
+    return e["event"], group, command
+
+
+def c_hooks(p, m, e):
+    if p.kind in ("claude", "codex"):
+        p.hooks.append((m.name,) + hook_group(m, e))
+
+
+def c_plugins(p, m, e):
+    if p.kind in ("claude", "codex"):
+        p.plugins[e["id"]] = e
+
+
+def c_lists(p, m, e):
+    if p.kind == "claude" and not (e.get("not_default") and p.default):
+        p.lists.append((e["key"], expand(e["value"], p.ctx.home)))
+
+
+def o_links(p, e):
+    for name in (e["to"], e.get("fallback_to")):
+        if name:
+            full = os.path.join(p.dir, name)
+            p.own["dirs"].add(os.path.normpath(full if name.endswith("/") else os.path.dirname(full)))
+
+
+def o_lines(p, e):
+    p.own["files"].add(e["file"])
+
+
+def o_plugins(p, e):
+    p.own["plugins"].add(e["id"])
+
+
+def o_lists(p, e):
+    p.own["lists"].setdefault(e["key"], set()).add(expand(e["value"], p.ctx.home))
+
+
+HANDLERS = {
+    "links": (c_links, o_links),
+    "lines": (c_lines, o_lines),
+    "hooks": (c_hooks, lambda p, e: None),
+    "plugins": (c_plugins, o_plugins),
+    "settings_lists": (c_lists, o_lists),
+}
+
+
+class Profile:
+    def __init__(self, ctx, spec):
+        self.ctx = ctx
+        self.kind = spec["kind"]
+        self.dir = os.path.normpath(expand(spec["dir"], ctx.home))
+        self.variant = spec.get("variant", "")
+        self.default = bool(spec.get("default"))
+        self.skip = spec.get("skip", [])
+        self.out = []  # ("change" | "problem", text)
+        self.links, self.lines, self.hooks, self.plugins, self.lists = [], {}, [], {}, []
+        self.own = {"dirs": {self.dir}, "files": set(), "plugins": set(), "lists": {}}
+        self.frozen = []  # modules whose manifest is broken: their links are never removed
+
+    def problem(self, msg):
+        self.out.append(("problem", msg))
+
+    def do(self, msg, fn, *args):
+        if not self.ctx.dry:
+            try:
+                fn(*args)
+            except OSError as err:
+                return self.problem("%s failed: %s" % (msg, err))
+        self.out.append(("change", msg))
+
+    def collect(self):
+        for m in self.ctx.modules.values():
+            if m.error:
+                self.frozen.append(m.dir)
+                continue
+            target = m.target(self.kind)
+            for etype, (collect, own) in HANDLERS.items():
+                for e in target.get(etype, []):
+                    try:
+                        own(self, e)
+                        if m.on and m.name not in self.skip:
+                            collect(self, m, e)
+                    except (KeyError, TypeError, AttributeError) as err:
+                        self.problem("module %s: bad %s entry (%r)" % (m.name, etype, err))
+        if self.kind == "codex":
+            self.collect_codex_hooks()
+
+    # -- codex hooks: one generated file per profile, hooks.json links to it ---------------
+
+    def collect_codex_hooks(self):
+        name = os.path.basename(self.dir)
+        self.gen = os.path.join(self.ctx.agents, ".generated", name[1:] if name.startswith(".") else name,
+                                "hooks.json")
+        if self.hooks:
+            self.links.append((os.path.join(self.dir, "hooks.json"), self.gen, None))
+
+    def sync_codex_hooks(self):
+        if self.hooks:
+            events = {}
+            for _, event, group, _ in self.hooks:
+                events.setdefault(event, []).append(group)
+            data = {"hooks": events}
+            try:
+                same = read_json(self.gen) == data
+            except (OSError, ValueError):
+                same = False
+            if not same:
+                self.do("write %s" % self.gen, write_json, self.gen, data, False)
+        elif os.path.exists(self.gen):
+            self.do("remove %s" % self.gen, remove_file, self.gen)
+
+    # -- links -------------------------------------------------------------------------------
+
+    def owned(self, path):
+        target = os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(path)))
+        a = self.ctx.agents
+        return any(target.startswith(os.path.join(a, d) + os.sep) for d in ("modules", ".generated")) \
+            and not any(target.startswith(f + os.sep) for f in self.frozen)
+
+    def link_state(self, dest, target):
+        if os.path.islink(dest):
+            if os.readlink(dest) == target:
+                return "ok"
+            return "ours" if self.owned(dest) else "foreign"
+        return "foreign" if os.path.lexists(dest) else "free"
+
+    def sync_links(self):
+        wanted = {}
+        for dest, target, fallback in self.links:
+            state = self.link_state(dest, target)
+            if state == "foreign" and fallback:
+                dest, state = fallback, self.link_state(fallback, target)
+            if state == "foreign":
+                self.problem("%s exists and is not our link (left alone)" % dest)
+                continue
+            wanted[dest] = target
+            if state != "ok":
+                self.do("link %s -> %s" % (dest, target), make_link, dest, target)
+        folders = set(self.own["dirs"])
+        try:  # one level down too, so the links of a module whose folder was deleted are found
+            folders |= {e.path for e in os.scandir(self.dir) if e.is_dir(follow_symlinks=False)}
+        except OSError:
+            pass
+        for folder in sorted(folders):
+            if not os.path.isdir(folder):
+                continue
+            for name in sorted(os.listdir(folder)):
+                path = os.path.join(folder, name)
+                if os.path.islink(path) and path not in wanted and self.owned(path):
+                    self.do("remove link %s" % path, os.unlink, path)
+
+    # -- lines -------------------------------------------------------------------------------
+
+    def sync_lines(self):
+        for name in sorted(set(self.lines) | self.own["files"]):
+            path = os.path.join(self.dir, name)
+            want = self.lines.get(name, [])
+            try:
+                old = read_text(path)
+            except OSError as err:
+                self.problem("cannot read %s (%s); left alone" % (path, err))
+                continue
+            keep = []
+            for line in old.split("\n"):
+                bare = line.rstrip("\r")
+                if bare.startswith(OWN_LINE) and bare not in want:
+                    self.out.append(("change", "remove line from %s: %s" % (path, bare)))
+                else:
+                    keep.append(line)
+            new = "\n".join(keep)
+            have = set(l.rstrip("\r") for l in keep)
+            for text in want:
+                if text not in have:
+                    new = new + ("\n" if new and not new.endswith("\n") else "") + text + "\n"
+                    self.out.append(("change", "add line to %s: %s" % (path, text)))
+            if new != old and not self.ctx.dry:
+                try:
+                    write_text(path, new)
+                except OSError as err:
+                    self.problem("cannot write %s: %s" % (path, err))
+
+    # -- claude settings.json: hooks, plugins, lists -----------------------------------------
+
+    def installed(self):
+        try:
+            if self.kind == "claude":
+                return set(read_json(os.path.join(self.dir, "plugins", "installed_plugins.json"))["plugins"])
+            with open(os.path.join(self.dir, "config.toml"), encoding="utf-8") as fh:
+                return set(re.findall(r'^\[plugins\."(.*)"\]\r?$', fh.read(), re.M))
+        except (OSError, ValueError, KeyError, TypeError):
+            return set()
+
+    def sync_settings(self):
+        path = os.path.join(self.dir, "settings.json")
+        data = {}
+        if os.path.exists(path):
+            try:
+                data = read_json(path)
+                if not isinstance(data, dict):
+                    raise ValueError("not a JSON object")
+            except (OSError, ValueError) as err:
+                return self.problem("%s is not valid JSON (%s); left alone" % (path, err))
+        before = len(self.out)
+        for step in (self.sync_hooks, self.sync_claude_plugins, self.sync_lists):
+            step(data)
+        if any(k == "change" for k, _ in self.out[before:]) and not self.ctx.dry:
+            try:
+                write_json(path, data)
+            except OSError as err:
+                self.problem("cannot write %s: %s" % (path, err))
+
+    def sync_hooks(self, data):
+        hooks = data.get("hooks", {})
+        if not isinstance(hooks, dict):
+            return self.problem("settings.json hooks is not an object; left alone")
+        wanted = dict(((event, command), group) for _, event, group, command in self.hooks)
+        for event in list(hooks):
+            groups = hooks[event]
+            if not isinstance(groups, list):
+                continue
+            kept, dropped = [], False
+            for group in groups:
+                inner = group.get("hooks") if isinstance(group, dict) else None
+                if isinstance(inner, list):
+                    ours = [h for h in inner if isinstance(h, dict) and isinstance(h.get("command"), str)
+                            and OWN_HOOK in h["command"] and wanted.get((event, h["command"])) != group]
+                    for h in ours:
+                        self.out.append(("change", "remove %s hook: %s" % (event, h["command"][:70])))
+                    if ours:
+                        dropped = True
+                        group["hooks"] = [h for h in inner if not any(h is o for o in ours)]
+                        if not group["hooks"]:
+                            continue
+                kept.append(group)
+            if dropped:
+                if kept:
+                    hooks[event] = kept
+                else:
+                    del hooks[event]
+        for module, event, group, command in self.hooks:
+            if group not in hooks.get(event, []):
+                hooks.setdefault(event, []).append(group)
+                self.out.append(("change", "add %s hook from %s" % (event, module)))
+        if hooks or "hooks" in data:
+            data["hooks"] = hooks
+
+    def sync_claude_plugins(self, data):
+        if not (self.plugins or self.own["plugins"]):
+            return
+        enabled = data.get("enabledPlugins", {})
+        if not isinstance(enabled, dict):
+            return self.problem("settings.json enabledPlugins is not an object; left alone")
+        installed = self.installed()
+        for pid in sorted(self.own["plugins"] | set(self.plugins)):
+            if pid in self.plugins and pid in installed:
+                if enabled.get(pid) is not True:
+                    enabled[pid] = True
+                    self.out.append(("change", "enable plugin %s" % pid))
+            elif pid in self.plugins:
+                self.problem("plugin %s is not installed in %s (run: setup install-plugins)" % (pid, self.dir))
+            elif enabled.get(pid) is True:
+                enabled[pid] = False
+                self.out.append(("change", "disable plugin %s" % pid))
+        if enabled:
+            data["enabledPlugins"] = enabled
+
+    def sync_lists(self, data):
+        wanted = {}
+        for key, value in self.lists:
+            wanted.setdefault(key, []).append(value)
+        for key in sorted(set(wanted) | set(self.own["lists"])):
+            orig = data.get(key, [])
+            if not isinstance(orig, list):
+                self.problem("settings.json %s is not a list; left alone" % key)
+                continue
+            current = orig
+            for value in self.own["lists"].get(key, ()):
+                if value in current and value not in wanted.get(key, ()):
+                    current = [v for v in current if v != value]
+                    self.out.append(("change", "remove %s from %s" % (value, key)))
+            for value in wanted.get(key, ()):
+                if value not in current:
+                    current = current + [value]
+                    self.out.append(("change", "add %s to %s" % (value, key)))
+            if current != orig:
+                if current:
+                    data[key] = current
+                else:
+                    del data[key]
+
+    # -- codex config.toml: toggle `enabled` of the plugin tables, by text edit -------------
+
+    def sync_codex_plugins(self):
+        if not (self.plugins or self.own["plugins"]):
+            return
+        path = os.path.join(self.dir, "config.toml")
+        try:
+            lines = read_text(path).split("\n")
+        except OSError as err:
+            return self.problem("cannot read %s (%s); left alone" % (path, err))
+        changed = False
+        for pid in sorted(self.own["plugins"] | set(self.plugins)):
+            want = pid in self.plugins
+            header = '[plugins."%s"]' % pid
+            at = [i for i, l in enumerate(lines) if l.rstrip("\r") == header]
+            if not at:
+                if want:
+                    self.problem("plugin %s is not installed in %s (run: setup install-plugins)" % (pid, self.dir))
+                continue
+            for j in range(at[0] + 1, len(lines)):
+                if lines[j].lstrip().startswith("["):
+                    break
+                m = re.match(r"^(\s*enabled\s*=\s*)(true|false)\b", lines[j])
+                if m:
+                    new = "true" if want else "false"
+                    if m.group(2) != new:
+                        lines[j] = m.group(1) + new + lines[j][m.end():]
+                        changed = True
+                        self.out.append(("change", "%s plugin %s" % ("enable" if want else "disable", pid)))
+                    break
+        if changed and not self.ctx.dry:
+            try:
+                write_text(path, "\n".join(lines), backup=True)
+            except OSError as err:
+                self.problem("cannot write %s: %s" % (path, err))
+
+    def sync(self):
+        self.sync_links()
+        self.sync_lines()
+        if self.kind == "claude":
+            self.sync_settings()
+        if self.kind == "codex":
+            self.sync_codex_hooks()
+            self.sync_codex_plugins()
+
+
+# ---- commands --------------------------------------------------------------------------------
+
+def run_prepare(ctx):
+    for m in ctx.modules.values():
+        if not (m.on and m.manifest.get("prepare")):
+            continue
+        path = os.path.join(m.dir, m.manifest["prepare"])
+        try:
+            done = subprocess.run([path], cwd=m.dir, env=ctx.env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, universal_newlines=True)
+            if done.returncode:
+                ctx.problems.append("module %s: prepare failed (exit %d): %s"
+                                    % (m.name, done.returncode, done.stdout.strip()[-300:]))
+        except OSError as err:
+            ctx.problems.append("module %s: cannot run prepare (%s)" % (m.name, err))
+
+
+def build(ctx, dry, prepare):
+    ctx.dry = dry
+    if prepare:
+        run_prepare(ctx)
+    profiles = []
+    for spec in ctx.specs:
+        try:
+            p = Profile(ctx, spec)
+        except (KeyError, TypeError):
+            ctx.problems.append("profiles.json: an entry needs kind and dir: %r" % (spec,))
+            continue
+        if os.path.isdir(p.dir):
+            p.collect()
+            p.sync()
+            profiles.append(p)
+    return profiles
+
+
+def report(ctx, profiles, check):
+    """Print the differences; return how many things need attention."""
+    n = len(ctx.problems)
+    if ctx.problems:
+        print("modules:")
+        for msg in ctx.problems:
+            print("  problem: " + msg)
+    for p in profiles:
+        if p.out:
+            print("%s: %s" % (p.kind, p.dir))
+        for what, msg in p.out:
+            if what == "problem":
+                print("  problem: " + msg)
+                n += 1
+            else:
+                print(("  drift: " if check else "  ") + msg)
+                n += 1 if check else 0
+    return n
+
+
+def finish(n):
+    print("Everything matches." if n == 0 else "%d thing(s) need attention." % n)
+    return 1 if n else 0
+
+
+def cmd_apply(ctx, args):
+    return finish(report(ctx, build(ctx, False, True), False))
+
+
+def run_tests(ctx):
+    failed = 0
+    for m in ctx.modules.values():
+        test = m.manifest.get("test")
+        if not (m.on and test):
+            continue
+        path = os.path.join(m.dir, test)
+        if not os.path.isfile(path):
+            tail, code = ["%s does not exist" % path], 1
+        else:
+            done = subprocess.run(["sh", path], cwd=m.dir, env=ctx.env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, universal_newlines=True)
+            tail, code = done.stdout.splitlines()[-15:], done.returncode
+        print("%s %s" % ("FAIL" if code else "PASS", m.name))
+        if code:
+            failed += 1
+            for line in tail:
+                print("    " + line)
+    return failed
+
+
+def cmd_check(ctx, args):
+    n = report(ctx, build(ctx, True, False), True)
+    return finish(n + run_tests(ctx))
+
+
+def cmd_status(ctx, args):
+    print("Modules")
+    width = max([len(n) for n in ctx.modules] + [1])
+    for m in ctx.modules.values():
+        text = "invalid: " + m.error if m.error else m.manifest.get("description", "")
+        print("  %s  %-3s  %s" % (m.name.ljust(width), "on" if m.on else "off", text))
+    print("Profiles")
+    for p in build(ctx, True, False):
+        count = len(p.out)
+        print("  %s %s: %s" % (p.kind, p.dir, "ok" if not count else "%d difference(s)" % count))
+    return 0
+
+
+def cmd_install_plugins(ctx, args):
+    problems = 0
+    for p in build(ctx, True, False):
+        have = p.installed()
+        todo = [e for pid, e in p.plugins.items() if pid not in have]
+        if not todo:
+            continue
+        envname, bin_env, tool = (("CLAUDE_CONFIG_DIR", "AGENTS_CLAUDE_BIN", "claude") if p.kind == "claude"
+                                  else ("CODEX_HOME", "AGENTS_CODEX_BIN", "codex"))
+        binary = os.environ.get(bin_env) or shutil.which(tool)
+        print("%s: %s" % (p.kind, p.dir))
+        if not binary:
+            print("  problem: %s not found (set %s)" % (tool, bin_env))
+            problems += 1
+            continue
+        env = dict(os.environ)
+        if p.kind == "claude" and p.default:
+            env.pop(envname, None)
+        else:
+            env[envname] = p.dir
+        for e in todo:
+            if p.kind == "claude":
+                steps = [[binary, "plugin", "marketplace", "add", "%s#%s" % (e["source"], e["ref"])],
+                         [binary, "plugin", "install", e["id"], "--scope", "user"]]
+            else:
+                steps = [[binary, "plugin", "marketplace", "add", e["source"], "--ref", e["ref"]],
+                         [binary, "plugin", "add", e["id"]]]
+            for i, cmd in enumerate(steps):
+                prefix = "" if env.get(envname) is None else "%s=%s " % (envname, shlex.quote(p.dir))
+                print("  $ " + prefix + " ".join(shlex.quote(c) for c in cmd))
+                sys.stdout.flush()
+                try:
+                    code = subprocess.call(cmd, env=env)
+                except OSError as err:
+                    code = str(err)
+                if code and i == 1:
+                    print("  problem: installing %s failed (%s)" % (e["id"], code))
+                    problems += 1
+    return 1 if (cmd_apply(Ctx(ctx.home), args) | (1 if problems else 0)) else 0
+
+
+def toggle(home, name, on):
+    folder = os.path.join(home, ".agents", "modules", name)
+    if not os.path.isfile(os.path.join(folder, "module.json")):
+        sys.stderr.write("setup: no module named %s\n" % name)
+        return 2
+    flag = os.path.join(folder, ".disabled")
+    if on and os.path.exists(flag):
+        os.unlink(flag)
+    elif not on:
+        open(flag, "a").close()
+    print("%s %s" % ("enabled" if on else "disabled", name))
+    return cmd_apply(Ctx(home), [])
+
+
+COMMANDS = {"status": cmd_status, "apply": cmd_apply, "check": cmd_check,
+            "install-plugins": cmd_install_plugins}
+
+
+def main(argv):
+    home, args, i = os.environ.get("AGENTS_SETUP_HOME") or None, [], 0
+    while i < len(argv):
+        if argv[i] == "--home" and i + 1 < len(argv):
+            home, i = argv[i + 1], i + 2
+        elif argv[i].startswith("--home="):
+            home, i = argv[i][7:], i + 1
+        else:
+            args.append(argv[i])
+            i += 1
+    cmd, rest = (args[0], args[1:]) if args else (None, [])
+    toggling = cmd in ("enable", "disable") and len(rest) == 1
+    if not toggling and not (cmd in COMMANDS and not rest):
+        sys.stderr.write(USAGE + "\n")
+        return 2
+    home = os.path.abspath(home or os.path.expanduser("~"))
+    if toggling:
+        return toggle(home, rest[0], cmd == "enable")
+    return COMMANDS[cmd](Ctx(home), rest)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

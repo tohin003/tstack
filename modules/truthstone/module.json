@@ -1,0 +1,23 @@
+{
+  "description": "Truthstone (AgentGuard's successor): holds a 'done' that test evidence contradicts, asks before destructive commands.",
+  "targets": {
+    "claude": {
+      "plugins": [
+        {
+          "id": "truthstone@truthstone",
+          "source": "tohin003/Truthstone",
+          "ref": "797bdb3c3ed3af0af330dafd842b142ccf8d0304"
+        }
+      ]
+    },
+    "codex": {
+      "plugins": [
+        {
+          "id": "truthstone@truthstone",
+          "source": "tohin003/Truthstone",
+          "ref": "797bdb3c3ed3af0af330dafd842b142ccf8d0304"
+        }
+      ]
+    }
+  }
+}

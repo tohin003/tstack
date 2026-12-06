@@ -1,0 +1,9 @@
+# Not tstack: other tools own the first two, `setup apply` rebuilds the third.
+/skills/
+/.skill-lock.json
+/.generated/
+
+.DS_Store
+__pycache__/
+*.before-agents-setup
+*.tmp-agents-setup

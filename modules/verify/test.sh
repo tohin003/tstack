@@ -1,0 +1,413 @@
+#!/usr/bin/env bash
+# ~/.agents/modules/verify/test.sh: self-test for verify, treestate.py, stop-gate.py and session-note.sh.
+#
+# Builds throwaway repositories under a temporary folder and runs the scripts against them with fake
+# commands (true, false, sleep, sh -c); it never runs a real package manager and touches nothing
+# outside the temporary folder. It runs the Python files under /usr/bin/python3 as well when that
+# exists. Prints "N of M verify cases passed" and exits 0 only when every case passed.
+# Bash 3.2 compatible. Run it after editing any file in this folder.
+
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+tmp=$(cd "$tmp" && pwd -P)
+trap 'rm -rf "$tmp"' EXIT
+n=0
+fail=0
+
+# A PATH with only python3 and git (as wrappers, so any install layout works), plus the system folders.
+mkdir "$tmp/bin" "$tmp/fake"
+for tool in python3 git; do
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v $tool)" >"$tmp/bin/$tool"
+  chmod +x "$tmp/bin/$tool"
+done
+for tool in ruff uv; do printf '#!/bin/sh\nexit 0\n' >"$tmp/fake/$tool"; chmod +x "$tmp/fake/$tool"; done
+export PATH="$tmp/bin:/usr/bin:/bin"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+
+V="$here/verify"
+NOTE="$here/session-note.sh"
+
+expect() { # expect <label> <want> <got>
+  n=$((n + 1))
+  if [ "$2" != "$3" ]; then
+    fail=$((fail + 1))
+    printf 'FAIL %s\n  want: %s\n  got:  %s\n' "$1" "$2" "$3"
+  fi
+}
+has() { # has <label> <text> <needle>
+  n=$((n + 1))
+  case $2 in *"$3"*) ;; *) fail=$((fail + 1)); printf 'FAIL %s: missing "%s" in:\n%s\n' "$1" "$3" "$2" ;; esac
+}
+lacks() { # lacks <label> <text> <needle>
+  n=$((n + 1))
+  case $2 in *"$3"*) fail=$((fail + 1)); printf 'FAIL %s: found "%s" in:\n%s\n' "$1" "$3" "$2" ;; esac
+}
+
+mkrepo() { git init -q -b main "$1" && git -C "$1" commit -q --allow-empty -m init; }
+mkproj() { mkdir -p "$1" && git init -q -b main "$1"; }
+vin() { local d=$1; shift; (cd "$d" && "$V" "$@"); }
+gitdir_of() { git -C "$1" rev-parse --absolute-git-dir; }
+jget() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$1" "$2"; }
+ident() { python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import treestate; print(treestate.tree_identity(sys.argv[2]))' "$here" "$1"; }
+tool() { printf '{"message":{"content":[{"type":"tool_use","name":"%s","input":%s}]}}\n' "$1" "$2"; }
+tab() { printf '%b' "$1"; }  # expand \t and \n in a literal
+
+# ---- stop gate: every case of the old gate, then the verify record --------------------------------
+
+py=python3
+repo=
+tag=
+last_out=
+gate() { # gate <block|allow> <label> <stdin json>
+  local want=$1 label=$2 json=$3 got=allow out
+  out=$(printf '%s' "$json" | "$py" "$here/stop-gate.py" 2>/dev/null)
+  case "$out" in *'"decision": "block"'*) got=block ;; esac
+  last_out=$out
+  expect "stop gate ($tag) $label" "$want" "$got"
+}
+
+gate_suite() { # gate_suite <python> <tag>
+  py=$1 tag=$2 repo="$tmp/repo-$2"
+  mkrepo "$repo"
+
+  gate allow "clean tree" "{\"cwd\":\"$repo\"}"
+  echo "notes" >"$repo/README.md"
+  gate allow "docs only" "{\"cwd\":\"$repo\"}"
+  echo "x = 1" >"$repo/app.py"
+  gate allow "stop hook already active" "{\"cwd\":\"$repo\",\"stop_hook_active\":true}"
+
+  tool Read '{"file_path":"app.py"}' >"$tmp/$tag-readonly.jsonl"
+  gate allow "session wrote nothing" "{\"cwd\":\"$repo\",\"transcript_path\":\"$tmp/$tag-readonly.jsonl\"}"
+
+  echo '{"message":{"content":[{"type":"text","text":"a plain answer"}]}}' >"$tmp/$tag-talk.jsonl"
+  gate allow "session called no tool" "{\"cwd\":\"$repo\",\"transcript_path\":\"$tmp/$tag-talk.jsonl\"}"
+
+  { tool Write '{"file_path":"PLAN.md"}'; tool Edit "{\"file_path\":\"$tmp/elsewhere.py\"}"; } >"$tmp/$tag-notcode.jsonl"
+  gate allow "wrote only a doc and a file outside the repo" "{\"cwd\":\"$repo\",\"transcript_path\":\"$tmp/$tag-notcode.jsonl\"}"
+
+  { tool Edit '{"file_path":"app.py"}'; tool Bash '{"command":"pytest -q"}'; } >"$tmp/$tag-checked.jsonl"
+  gate allow "check after the last edit" "{\"cwd\":\"$repo\",\"transcript_path\":\"$tmp/$tag-checked.jsonl\"}"
+
+  { tool Bash '{"command":"pytest -q"}'; tool Edit '{"file_path":"app.py"}'; } >"$tmp/$tag-unchecked.jsonl"
+  gate block "edit after the last check" "{\"cwd\":\"$repo\",\"transcript_path\":\"$tmp/$tag-unchecked.jsonl\"}"
+  has "stop gate ($tag) block reason names the command" "$last_out" "~/.agents/modules/verify/verify"
+  [ -s "$(gitdir_of "$repo")/agent-global/stop-asked" ]
+  expect "stop gate ($tag) asked-once file is in agent-global" 0 $?
+  gate allow "asked once for this tree" "{\"cwd\":\"$repo\",\"transcript_path\":\"$tmp/$tag-unchecked.jsonl\"}"
+
+  echo "x = 2" >"$repo/app.py"
+  tool Agent '{"subagent_type":"builder"}' >"$tmp/$tag-delegated.jsonl"
+  gate block "a builder ran and nothing checked" "{\"cwd\":\"$repo\",\"transcript_path\":\"$tmp/$tag-delegated.jsonl\"}"
+
+  echo "x = 3" >"$repo/app.py"
+  gate block "no transcript, new tree" "{\"cwd\":\"$repo\"}"
+
+  mkdir -p "$repo/scripts/agent" && : >"$repo/scripts/agent/stop-gate.sh"
+  gate allow "project has its own gate" "{\"cwd\":\"$repo\"}"
+  gate allow "not a repository" "{\"cwd\":\"$tmp\"}"
+
+  # Generated folders are not code.
+  local gen="$tmp/gen-$tag"
+  mkrepo "$gen"
+  mkdir -p "$gen/node_modules/p" "$gen/pkg/__pycache__" "$gen/.venv/lib"
+  echo "x" >"$gen/node_modules/p/i.js"
+  echo "x" >"$gen/pkg/__pycache__/m.pyc"
+  echo "x" >"$gen/.venv/lib/s.py"
+  gate allow "only generated folders changed" "{\"cwd\":\"$gen\"}"
+
+  # The verify record.
+  local vg="$tmp/vg-$tag"
+  mkrepo "$vg"
+  mkdir "$vg/.agents"
+  printf 'true\n' >"$vg/.agents/checks"
+  echo "x = 1" >"$vg/app.py"
+  { tool Bash '{"command":"pytest -q"}'; tool Edit '{"file_path":"app.py"}'; } >"$tmp/$tag-unchecked2.jsonl"
+  vin "$vg" >/dev/null
+  gate allow "verify passed on this tree (transcript says unchecked)" "{\"cwd\":\"$vg\",\"transcript_path\":\"$tmp/$tag-unchecked2.jsonl\"}"
+  gate allow "verify passed on this tree, no transcript at all" "{\"cwd\":\"$vg\"}"
+  echo "x = 2" >>"$vg/app.py"
+  gate block "one more edit after a passing run" "{\"cwd\":\"$vg\"}"
+  printf 'false\n' >"$vg/.agents/checks"
+  vin "$vg" >/dev/null
+  gate allow "verify failed on this tree: the agent has seen it" "{\"cwd\":\"$vg\"}"
+  echo "x = 3" >>"$vg/app.py"
+  gate block "edit after a failing run" "{\"cwd\":\"$vg\"}"
+}
+
+gate_suite python3 py
+
+# ---- verify: running ------------------------------------------------------------------------------
+
+r="$tmp/run"
+mkrepo "$r"
+mkdir "$r/.agents"
+printf '# a comment\n\ntrue\necho boom-line; exit 1\n' >"$r/.agents/checks"
+echo "x = 1" >"$r/app.py"
+rec="$(gitdir_of "$r")/agent-global/verify.json"
+out=$(vin "$r"); rc=$?
+expect "verify: a failing check exits 1" 1 $rc
+has "verify: start line" "$out" "[1/2] true: true"
+has "verify: PASS row" "$out" "PASS"
+has "verify: FAIL row" "$out" "FAIL"
+has "verify: output tail of the failing check" "$out" "boom-line"
+expect "verify: record result" fail "$(jget "$rec" 'd["result"]')"
+expect "verify: record checks" "PASS,FAIL" "$(jget "$rec" '",".join(c["result"] for c in d["checks"])')"
+expect "verify: record check names" "true|echo boom-line; exit 1" "$(jget "$rec" '"|".join(c["name"] for c in d["checks"])')"
+expect "verify: record tree is the tree identity" "$(ident "$r")" "$(jget "$rec" 'd["tree"]')"
+has "verify: record has a timestamp" "$(jget "$rec" 'd["time"]')" "T"
+
+printf 'true\n' >"$r/.agents/checks"
+out=$(vin "$r"); rc=$?
+expect "verify: a passing run exits 0" 0 $rc
+expect "verify: record result after a pass" pass "$(jget "$rec" 'd["result"]')"
+expect "verify: no temp file left beside the record" 0 "$(ls "$(dirname "$rec")" | grep -c tmp)"
+
+# the tail is the last 20 lines
+printf 'i=0; while [ $i -lt 30 ]; do echo line-$i; i=$((i+1)); done; exit 1\n' >"$r/.agents/checks"
+out=$(vin "$r")
+has "verify: last line of the tail" "$out" "line-29"
+has "verify: first line of the 20" "$out" "line-10"
+lacks "verify: older lines are cut" "$out" "line-9"$'\n'
+
+# CI=1, stdin closed
+printf 'test "$CI" = 1 && ! read x\n' >"$r/.agents/checks"
+vin "$r" >/dev/null </dev/zero; rc=$?
+expect "verify: CI=1 and stdin closed" 0 $rc
+
+# a run that leaves caches behind keeps the identity
+c="$tmp/cache"
+mkrepo "$c"
+mkdir "$c/.agents"
+echo "x = 1" >"$c/app.py"
+printf 'mkdir -p node_modules .pytest_cache pkg/__pycache__ && echo x >node_modules/x && echo y >.pytest_cache/y && echo z >pkg/__pycache__/m.pyc\n' >"$c/.agents/checks"
+before=$(ident "$c")
+vin "$c" >/dev/null
+after=$(ident "$c")
+expect "identity: same before and after a run that leaves caches" "$before" "$after"
+expect "identity: the record holds that identity" "$before" "$(jget "$(gitdir_of "$c")/agent-global/verify.json" 'd["tree"]')"
+echo "y = 2" >"$c/other.py"
+[ "$(ident "$c")" != "$before" ]
+expect "identity: a new code file changes it" 0 $?
+rm "$c/other.py"
+echo "more" >>"$c/app.py"
+[ "$(ident "$c")" != "$before" ]
+expect "identity: an edit to a code file changes it" 0 $?
+
+# --timeout
+t="$tmp/slow"
+mkrepo "$t"
+mkdir "$t/.agents"
+printf 'sleep 28.7; true\n' >"$t/.agents/checks"
+SECONDS=0
+out=$(vin "$t" --timeout 1); rc=$?
+expect "verify: a timed-out check exits 1" 1 $rc
+has "verify: TIMEOUT row" "$out" "TIMEOUT"
+[ "$SECONDS" -lt 15 ]
+expect "verify: the sleeping check was cut short" 0 $?
+if command -v pgrep >/dev/null 2>&1; then
+  pgrep -f 'sleep 28.7' >/dev/null
+  expect "verify: the whole process group was killed" 1 $?
+fi
+expect "verify: record result after a timeout" fail "$(jget "$(gitdir_of "$t")/agent-global/verify.json" 'd["result"]')"
+expect "verify: record names the timeout" TIMEOUT "$(jget "$(gitdir_of "$t")/agent-global/verify.json" 'd["checks"][0]["result"]')"
+
+# no checks
+e="$tmp/empty"
+mkrepo "$e"
+out=$(vin "$e"); rc=$?
+expect "verify: no checks exits 3" 3 $rc
+has "verify: no checks says how to declare them" "$out" ".agents/checks"
+[ ! -e "$(gitdir_of "$e")/agent-global/verify.json" ]
+expect "verify: no checks writes no record" 0 $?
+out=$(vin "$e" --list); rc=$?
+expect "verify --list: none exits 3" 3 $rc
+expect "verify --list: none prints nothing" "" "$out"
+
+# outside a repository
+o="$tmp/norepo"
+mkdir -p "$o/.agents"
+printf 'true\n' >"$o/.agents/checks"
+out=$(vin "$o"); rc=$?
+expect "verify: outside a repository still runs" 0 $rc
+has "verify: outside a repository prints PASS" "$out" "PASS"
+expect "verify: outside a repository writes nothing" ".agents" "$(ls -A "$o")"
+
+# from a subfolder the root's checks are used
+mkdir "$r/sub"
+printf 'pwd; exit 1\n' >"$r/.agents/checks"
+out=$(vin "$r/sub")
+has "verify: runs from the repository root" "$out" "$r"
+
+# scripts/agent/verify.sh as the check
+s="$tmp/own"
+mkrepo "$s"
+mkdir -p "$s/scripts/agent" "$s/.agents"
+printf '#!/bin/sh\necho own-ran\nexit 1\n' >"$s/scripts/agent/verify.sh"
+chmod +x "$s/scripts/agent/verify.sh"
+printf 'true\n' >"$s/.agents/checks"
+printf '{"scripts":{"lint":"x"}}' >"$s/package.json"
+expect "detect: verify.sh wins over checks and detection" "$(tab 'scripts/agent/verify.sh\tscripts/agent/verify.sh')" "$(vin "$s" --list)"
+out=$(vin "$s"); rc=$?
+expect "verify: verify.sh failure exits 1" 1 $rc
+has "verify: verify.sh output tail" "$out" "own-ran"
+chmod -x "$s/scripts/agent/verify.sh"
+expect "detect: a verify.sh that is not executable is skipped" "$(tab 'true\ttrue')" "$(vin "$s" --list)"
+
+# ---- verify: choosing the checks ---------------------------------------------------------------------
+
+listin() { vin "$1" --list; }
+
+c="$tmp/decl"
+mkproj "$c"
+mkdir "$c/.agents"
+printf '# note\n\n  make lint  \n\necho a, b\n' >"$c/.agents/checks"
+printf '{"scripts":{"lint":"x"}}' >"$c/package.json"
+expect "detect: .agents/checks beats detection, skips comments and blanks" "$(tab 'make lint\tmake lint\necho a, b\techo a, b')" "$(listin "$c")"
+
+node_case() { # node_case <label> <lockfile or -> <package manager>
+  local d="$tmp/node-$2-$3"
+  mkproj "$d"
+  printf '{"scripts":{"test":"vitest","typecheck":"tsc --noEmit","lint":"eslint ."}}' >"$d/package.json"
+  [ "$2" = - ] || : >"$d/$2"
+  expect "detect: $1" "$(tab "lint\\t$3 run lint\\ntypecheck\\t$3 run typecheck\\ntest\\t$3 run test")" "$(listin "$d")"
+}
+node_case "package.json with npm" - npm
+node_case "package.json with pnpm-lock.yaml" pnpm-lock.yaml pnpm
+node_case "package.json with yarn.lock" yarn.lock yarn
+node_case "package.json with bun.lock" bun.lock bun
+node_case "package.json with bun.lockb" bun.lockb bun
+
+d="$tmp/node-pick"
+mkproj "$d"
+printf '{"scripts":{"tsc":"a","check-types":"b","test":"echo \\"Error: no test specified\\" && exit 1"}}' >"$d/package.json"
+expect "detect: first typecheck script wins, placeholder test skipped" "$(tab 'check-types\tnpm run check-types')" "$(listin "$d")"
+d="$tmp/node-none"
+mkproj "$d"
+printf '{"name":"x"}' >"$d/package.json"
+listin "$d" >/dev/null; expect "detect: package.json without scripts finds nothing" 3 $?
+printf '{broken' >"$d/package.json"
+listin "$d" >/dev/null; expect "detect: a broken package.json finds nothing" 3 $?
+
+py_proj() { # py_proj <dir> <pyproject text> [extra files...]
+  local d="$tmp/$1"
+  mkproj "$d"
+  printf '%s\n' "$2" >"$d/pyproject.toml"
+  shift 2
+  for f in "$@"; do case $f in */) mkdir -p "$d/$f" ;; *) : >"$d/$f" ;; esac; done
+}
+cfg='[tool.ruff]
+line-length = 100
+[tool.mypy]
+strict = true'
+py_proj py1 "$cfg" tests/
+expect "detect: Python with ruff on PATH" "$(tab 'ruff\truff check .\nmypy\tmypy .\npytest\tpython3 -m pytest -q')" "$(cd "$tmp/py1" && PATH="$tmp/fake:$PATH" "$V" --list)"
+expect "detect: Python without ruff on PATH skips ruff" "$(tab 'mypy\tmypy .\npytest\tpython3 -m pytest -q')" "$(listin "$tmp/py1")"
+py_proj py2 "$cfg" tests/ uv.lock
+expect "detect: uv.lock with uv on PATH" "$(tab 'ruff\truff check .\nmypy\tmypy .\npytest\tuv run pytest -q')" "$(cd "$tmp/py2" && PATH="$tmp/fake:$PATH" "$V" --list)"
+expect "detect: uv.lock without uv on PATH" "$(tab 'mypy\tmypy .\npytest\tpython3 -m pytest -q')" "$(listin "$tmp/py2")"
+py_proj py3 "[project]
+name = 'x'" test/
+expect "detect: ruff on PATH but not configured, test/ folder" "$(tab 'pytest\tpython3 -m pytest -q')" "$(cd "$tmp/py3" && PATH="$tmp/fake:$PATH" "$V" --list)"
+py_proj py4 "[project]
+name = 'x'" setup.py ruff.toml
+expect "detect: setup.py with ruff.toml, no tests" "$(tab 'ruff\truff check .')" "$(cd "$tmp/py4" && PATH="$tmp/fake:$PATH" "$V" --list)"
+py_proj py5 "[tool.pytest.ini_options]
+addopts = '-q'"
+expect "detect: pytest config without a tests folder" "$(tab 'pytest\tpython3 -m pytest -q')" "$(listin "$tmp/py5")"
+py_proj py6 "[project]
+name = 'x'" mypy.ini
+expect "detect: mypy.ini" "$(tab 'mypy\tmypy .')" "$(listin "$tmp/py6")"
+py_proj py7 "[project]
+name = 'x'"
+listin "$tmp/py7" >/dev/null; expect "detect: Python with nothing configured finds nothing" 3 $?
+
+d="$tmp/cargo"; mkproj "$d"; : >"$d/Cargo.toml"
+expect "detect: Cargo.toml" "$(tab 'cargo check\tcargo check --quiet\ncargo test\tcargo test --quiet')" "$(listin "$d")"
+d="$tmp/go"; mkproj "$d"; : >"$d/go.mod"
+expect "detect: go.mod" "$(tab 'go vet\tgo vet ./...\ngo test\tgo test ./...')" "$(listin "$d")"
+
+mk_make() { # mk_make <dir> <Makefile text>
+  mkproj "$tmp/$1"
+  printf '%b' "$2" >"$tmp/$1/Makefile"
+}
+mk_make mk1 'check:\n\ttrue\n'
+expect "detect: Makefile check target" "$(tab 'make check\tmake check')" "$(listin "$tmp/mk1")"
+mk_make mk2 'test:\n\ttrue\n'
+expect "detect: Makefile test target alone" "$(tab 'make test\tmake test')" "$(listin "$tmp/mk2")"
+mk_make mk3 'test:\n\ttrue\ncheck: test\n\ttrue\n'
+expect "detect: Makefile with check and test uses check" "$(tab 'make check\tmake check')" "$(listin "$tmp/mk3")"
+mk_make mk4 'test:\n\ttrue\n'
+printf '{"scripts":{"lint":"x"}}' >"$tmp/mk4/package.json"
+expect "detect: make test is not used when something else was detected" "$(tab 'lint\tnpm run lint')" "$(listin "$tmp/mk4")"
+mk_make mk5 'check:\n\ttrue\n'
+printf '{"scripts":{"lint":"x"}}' >"$tmp/mk5/package.json"
+expect "detect: make check is added to detected checks" "$(tab 'lint\tnpm run lint\nmake check\tmake check')" "$(listin "$tmp/mk5")"
+mk_make mk6 'check := 1\n'
+listin "$tmp/mk6" >/dev/null; expect "detect: a make variable is not a target" 3 $?
+
+# ---- the Python files under the system Python 3.9 as well --------------------------------------------
+
+if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != /usr/bin/python3 ]; then
+  gate_suite /usr/bin/python3 sys
+  expect "system python: --list" "$(tab 'true\ttrue')" "$(cd "$tmp/norepo" && /usr/bin/python3 "$V" --list)"
+  out=$(cd "$r" && printf 'true\n' >.agents/checks && /usr/bin/python3 "$V"); rc=$?
+  expect "system python: verify runs" 0 $rc
+  expect "system python: verify writes a record" pass "$(jget "$rec" 'd["result"]')"
+fi
+
+# ---- session note -----------------------------------------------------------------------------------
+
+note() { (cd "$1" && sh "$NOTE" <<<'{"hook":"SessionStart"}' 2>&1); }
+nr="$tmp/note"
+mkrepo "$nr"
+mkdir "$nr/.agents"
+printf 'true\nfalse\n' >"$nr/.agents/checks"
+want='Checks for this project: true, false. Run ~/.agents/modules/verify/verify before you report code as done.'
+SECONDS=0
+expect "note: one line naming the checks" "$want" "$(note "$nr")"
+[ "$SECONDS" -le 2 ]
+expect "note: finishes within two seconds" 0 $?
+ln -s "$NOTE" "$tmp/linked-note.sh"
+expect "note: works through a symlink" "$want" "$(cd "$nr" && sh "$tmp/linked-note.sh" </dev/null 2>&1)"
+(cd "$nr" && sh "$NOTE" </dev/null >/dev/null 2>&1); expect "note: exits 0" 0 $?
+expect "note: nothing when the project has no checks" "" "$(note "$e")"
+expect "note: nothing outside a repository" "" "$(note "$tmp")"
+mkdir -p "$nr/scripts/agent"
+: >"$nr/scripts/agent/session-context.sh"
+expect "note: nothing when the project has its own session script" "" "$(note "$nr")"
+
+# A check that writes a code file leaves a new tree: the record covers it, so the gate stays quiet.
+w="$tmp/writes"; mkrepo "$w"; mkdir -p "$w/.agents"
+echo "x = 1" >"$w/app.py"
+printf 'echo generated >next-env.d.ts\n' >"$w/.agents/checks"
+vin "$w" >/dev/null 2>&1
+py=python3 tag=writes
+gate allow "a check wrote a code file during the run" "{\"cwd\":\"$w\"}"
+echo "notes" >"$w/README.md"
+gate allow "a doc edited after the run" "{\"cwd\":\"$w\"}"
+echo "x = 2" >"$w/app.py"
+gate block "code edited after the run" "{\"cwd\":\"$w\"}"
+
+# Stopping verify stops the check it is running. The check is found by its parent, not by name.
+k="$tmp/killed"; mkrepo "$k"; mkdir -p "$k/.agents"
+printf 'sleep 45\n' >"$k/.agents/checks"
+(cd "$k" && exec "$V" >/dev/null 2>&1) &
+vpid=$!
+i=0; child=
+while [ $i -lt 50 ] && [ -z "$child" ]; do
+  child=$(pgrep -P "$vpid" 2>/dev/null | head -n 1)
+  [ -n "$child" ] || sleep 0.2
+  i=$((i + 1))
+done
+kill -TERM "$vpid" 2>/dev/null
+wait "$vpid" 2>/dev/null
+sleep 0.3
+if [ -n "$child" ]; then
+  kill -0 "$child" 2>/dev/null && left=running || left=gone
+  expect "verify: a stopped run leaves no check behind" gone "$left"
+fi
+
+echo "$((n - fail)) of $n verify cases passed"
+[ "$fail" -eq 0 ]

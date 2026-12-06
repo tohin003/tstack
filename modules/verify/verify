@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""~/.agents/modules/verify/verify: runs a project's checks and records the result for the exact tree.
+
+Run it from any folder of a project: `~/.agents/modules/verify/verify`. It finds the repository
+root (outside a repository it uses the current folder and writes no record), chooses the checks,
+runs each one from the root with CI=1 and a time limit, and prints a table of the results with the
+last 20 lines of every check that did not pass. The first rule that matches picks the checks:
+
+  1. an executable scripts/agent/verify.sh at the root is the only check;
+  2. a file .agents/checks at the root: one shell command per line, blank lines and lines that
+     start with # ignored; the command is also the check's name;
+  3. detection from the project files: package.json scripts, Python, Cargo.toml, go.mod, Makefile.
+
+Options: --list prints the chosen checks as name<TAB>command and runs nothing; --timeout SECONDS
+changes the limit per check (default 540, which fits inside a ten-minute shell-tool limit). Exit 0
+when every check passed, 1 when one failed or timed out, 3 when there are no checks. Stopping
+verify (Ctrl-C, or the tool that started it giving up) also stops the check it is running.
+
+Inside a repository the result is written to <git dir>/agent-global/verify.json together with the
+tree's identity from treestate.py, before and after the checks ran (a check may write files), so
+the stop gate can tell that the checks ran on this exact tree. A run with no checks writes no record.
+
+To switch the module off, run `~/.agents/setup disable verify`.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True  # keep this folder to its five files
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import treestate  # noqa: E402
+
+TAIL_LINES = 20
+DEFAULT_TIMEOUT = 540
+RUNNING = []  # the check in progress, so a signal can stop it
+
+
+def stop_running(signum, frame):
+    for proc in RUNNING:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    sys.exit(128 + signum)
+NO_CHECKS_HELP = ("No checks found. Declare them in .agents/checks at the project root, one shell command "
+                  "per line (blank lines and lines starting with # are ignored).")
+
+
+def read(root, *parts):
+    try:
+        with open(os.path.join(root, *parts), encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def exists(root, *names):
+    return any(os.path.exists(os.path.join(root, n)) for n in names)
+
+
+def node_checks(root, found):
+    try:
+        scripts = json.loads(read(root, "package.json")).get("scripts")
+    except (ValueError, AttributeError):
+        scripts = None
+    if not isinstance(scripts, dict):
+        return []
+    pm = next((m for m, files in (("pnpm", ("pnpm-lock.yaml",)), ("yarn", ("yarn.lock",)),
+                                  ("bun", ("bun.lock", "bun.lockb"))) if exists(root, *files)), "npm")
+    typecheck = next((s for s in ("typecheck", "type-check", "check-types", "tsc") if s in scripts), None)
+    test = scripts.get("test")
+    wanted = ["lint", typecheck, "test" if isinstance(test, str) and "no test specified" not in test else None]
+    return [(s, "%s run %s" % (pm, s)) for s in wanted if s in scripts]
+
+
+def python_checks(root, found):
+    pyproject = read(root, "pyproject.toml")
+    checks = []
+    if shutil.which("ruff") and ("[tool.ruff" in pyproject or exists(root, "ruff.toml", ".ruff.toml")):
+        checks.append(("ruff", "ruff check ."))
+    if "[tool.mypy" in pyproject or exists(root, "mypy.ini"):
+        checks.append(("mypy", "mypy ."))
+    if (exists(root, "tests", "test", "pytest.ini") or "[tool.pytest" in pyproject
+            or "[tool:pytest]" in read(root, "setup.cfg") or "[pytest]" in read(root, "tox.ini")):
+        uv = exists(root, "uv.lock") and shutil.which("uv")
+        checks.append(("pytest", "uv run pytest -q" if uv else "python3 -m pytest -q"))
+    return checks
+
+
+def make_checks(root, found):
+    makefile = read(root, "Makefile")
+    if re.search(r"^check\s*:(?!=)", makefile, re.M):
+        return [("make check", "make check")]
+    if not found and re.search(r"^test\s*:(?!=)", makefile, re.M):
+        return [("make test", "make test")]
+    return []
+
+
+def fixed(*pairs):
+    return lambda root, found: list(pairs)
+
+
+# One row per kind of project: the files that mark it, and what it contributes.
+DETECTORS = [
+    (("package.json",), node_checks),
+    (("pyproject.toml", "setup.cfg", "setup.py"), python_checks),
+    (("Cargo.toml",), fixed(("cargo check", "cargo check --quiet"), ("cargo test", "cargo test --quiet"))),
+    (("go.mod",), fixed(("go vet", "go vet ./..."), ("go test", "go test ./..."))),
+    (("Makefile",), make_checks),
+]
+
+
+def choose_checks(root):
+    """The list of (name, command) to run, from the first rule that matches."""
+    own = os.path.join(root, "scripts", "agent", "verify.sh")
+    if os.path.isfile(own) and os.access(own, os.X_OK):
+        return [("scripts/agent/verify.sh", "scripts/agent/verify.sh")]
+    declared = [line.strip() for line in read(root, ".agents", "checks").splitlines()]
+    declared = [c for c in declared if c and not c.startswith("#")]
+    if declared:
+        return [(c, c) for c in declared]
+    found = []
+    for markers, detect in DETECTORS:
+        if exists(root, *markers):
+            found += detect(root, found)
+    return found
+
+
+def tail(fh):
+    fh.seek(0, 2)
+    fh.seek(max(0, fh.tell() - 65536))
+    return fh.read().decode("utf-8", "replace").splitlines()[-TAIL_LINES:]
+
+
+def run_check(command, root, timeout):
+    """Run one command through the shell. Returns (PASS|FAIL|TIMEOUT, seconds, last lines of output)."""
+    start = time.time()
+    with tempfile.TemporaryFile() as out:
+        try:
+            proc = subprocess.Popen(command, shell=True, cwd=root, env=dict(os.environ, CI="1"),
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+        except OSError as err:
+            return "FAIL", 0.0, [str(err)]
+        RUNNING.append(proc)
+        try:
+            result = "PASS" if proc.wait(timeout=timeout) == 0 else "FAIL"
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.wait()
+            result = "TIMEOUT"
+        finally:
+            RUNNING.remove(proc)
+        return result, time.time() - start, tail(out)
+
+
+def print_table(rows):
+    header = ("CHECK", "COMMAND", "RESULT", "SECONDS")
+    cells = [header] + [(n, c, r, "%.1f" % s) for n, c, r, s, _ in rows]
+    widths = [max(len(row[i]) for row in cells) for i in range(3)]
+    print()
+    for row in cells:
+        print("  ".join(row[i].ljust(widths[i]) for i in range(3)) + "  " + row[3])
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="verify", description="Run the project's checks and record the result.")
+    ap.add_argument("--list", action="store_true", help="print the chosen checks and run nothing")
+    ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, metavar="SECONDS",
+                    help="limit per check (default %d)" % DEFAULT_TIMEOUT)
+    args = ap.parse_args(argv)
+
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, stop_running)
+    cwd = os.getcwd()
+    top = treestate.repo_root(cwd)
+    root = top or cwd
+    checks = choose_checks(root)
+    if args.list:
+        for name, command in checks:
+            print("%s\t%s" % (name, command))
+        return 0 if checks else 3
+    if not checks:
+        print(NO_CHECKS_HELP)
+        return 3
+
+    gitdir = treestate.git_dir(root) if top else None
+    tree = treestate.tree_identity(root) if gitdir else None
+    print("Each check may take up to %d s. If the tool running this gives up sooner, raise its limit." % args.timeout,
+          flush=True)
+    rows = []
+    for i, (name, command) in enumerate(checks, 1):
+        print("[%d/%d] %s: %s" % (i, len(checks), name, command), flush=True)
+        rows.append((name, command) + run_check(command, root, args.timeout))
+    print_table(rows)
+    for name, _, result, _, lines in rows:
+        if result != "PASS":
+            print("\n--- %s (%s): last %d lines of output ---" % (name, result, TAIL_LINES))
+            print("\n".join(lines))
+
+    ok = all(r[2] == "PASS" for r in rows)
+    if tree:
+        treestate.write_record(gitdir, {
+            "tree": tree,
+            "tree_after": treestate.tree_identity(root),
+            "result": "pass" if ok else "fail",
+            "checks": [{"name": n, "result": r, "seconds": round(s, 1)} for n, _, r, s, _ in rows],
+            "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        })
+    elif top:
+        print("\nNo record written: git could not describe the tree.", file=sys.stderr)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

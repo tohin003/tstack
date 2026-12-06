@@ -1,0 +1,35 @@
+@AGENTS.md
+
+## Claude Code
+
+Everything above is the working agreement and applies as written. This section only says how
+Claude Code carries it out.
+
+- **Delegation.** You are the advisor; workers write the code. The five roles are subagents in this
+  profile's `agents/` folder: `builder` (Opus, high), `builder-fast` (Sonnet, medium),
+  `builder-light` (Haiku, low), `reviewer` (Opus, high, read-only) and `verifier` (Sonnet, medium,
+  read-only). A project's own agent of the same name replaces them there. Start them with the Agent
+  tool, passing the `effort`, and the `model` where it names one, that the worker sheet
+  (`~/.agents/modules/advisor/`, loaded below while that module is on) gives for the slice. When the harness has its own delegation tool (T3 Code's `delegate_task`, for
+  another provider's model), use that with the same model and effort. End every brief by saying that
+  the agent's last message is what you receive, and that if a hook makes it write again it repeats
+  the whole report.
+- **pstack** is a plugin here; its skills are named `pstack:<name>`. Its role models come from
+  `pstack-models.md` in this profile, which is the same sheet for every account.
+- **Hooks** in this profile's `settings.json` do what must happen every time:
+  - at session start, the checks `verify` found for this project, and a line when lessons wait;
+  - before a shell command, the guard. When it refuses, do not look for another way to run the
+    command: tell the user. When it asks, the user decides; do not rephrase the command to avoid it;
+  - when you finish with changed code that `verify` has not checked, the stop gate asks once;
+  - before you edit a code file yourself, the advisor gate. It lets workers write freely and stops
+    you past a few lines in one file. When it refuses, delegate the slice; if the user asked you to
+    write it yourself, tell them, and name the off switches it lists.
+
+  A project with its own guard and stop gate in `scripts/agent/` uses those instead, and the
+  advisor gate steps aside there too.
+- **Truthstone** is a plugin here. `/truthstone:why` explains a hold and `/truthstone:doctor` shows
+  its state.
+- **Memory.** Auto memory is kept per account and is not shared with the other accounts or tools.
+  Anything a later session elsewhere needs goes into a lessons file, never only into memory.
+- **tstack**, the setup itself, is built from modules in `~/.agents/modules/`. `~/.agents/setup
+  status` shows them; `~/.agents/README.md` says how to change one.

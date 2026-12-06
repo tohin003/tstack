@@ -1,0 +1,28 @@
+{
+  "description": "Refuses or asks before shell commands the agreement forbids; a project adds its own in .agents/guard.json.",
+  "test": "test.sh",
+  "targets": {
+    "claude": {
+      "hooks": [
+        {
+          "event": "PreToolUse",
+          "matcher": "Bash",
+          "run": "guard.py",
+          "timeout": 10
+        }
+      ]
+    },
+    "codex": {
+      "hooks": [
+        {
+          "event": "PreToolUse",
+          "matcher": "^Bash$",
+          "run": "guard.py",
+          "args": "--codex",
+          "timeout": 10,
+          "status": "Checking the command against the working agreement"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "description": "The working agreement every tool loads: who wins, the rules, the seven steps, roles, lessons.",
+  "test": "test.sh",
+  "targets": {
+    "claude": {
+      "lines": [
+        {
+          "file": "CLAUDE.md",
+          "text": "@~/.agents/modules/agreement/CLAUDE.md"
+        }
+      ],
+      "settings_lists": [
+        {
+          "key": "claudeMdExcludes",
+          "value": "~/.claude/CLAUDE.md",
+          "not_default": true
+        }
+      ]
+    },
+    "codex": {
+      "links": [
+        {
+          "from": "AGENTS.md",
+          "to": "AGENTS.md",
+          "fallback_to": "AGENTS.override.md"
+        }
+      ]
+    },
+    "antigravity": {
+      "links": [
+        {
+          "from": "AGENTS.md",
+          "to": "AGENTS.md"
+        }
+      ]
+    },
+    "opencode": {
+      "links": [
+        {
+          "from": "AGENTS.md",
+          "to": "AGENTS.md"
+        }
+      ]
+    },
+    "kiro": {
+      "links": [
+        {
+          "from": "AGENTS.md",
+          "to": "working-agreement.md"
+        }
+      ]
+    }
+  }
+}

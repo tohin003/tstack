@@ -1,0 +1,15 @@
+{
+  "description": "Keeps a project's code-review-graph current after each edit, where the project has a graph.",
+  "targets": {
+    "claude": {
+      "hooks": [
+        {
+          "event": "PostToolUse",
+          "matcher": "Edit|Write|MultiEdit",
+          "run": "update.sh",
+          "timeout": 30
+        }
+      ]
+    }
+  }
+}

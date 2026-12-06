@@ -1,0 +1,56 @@
+{
+  "profiles": [
+    {
+      "kind": "claude",
+      "dir": "~/.claude",
+      "variant": "pinned",
+      "default": true,
+      "skip": [
+        "code-graph"
+      ]
+    },
+    {
+      "kind": "claude",
+      "dir": "~/.claude-personal",
+      "variant": "pinned"
+    },
+    {
+      "kind": "claude",
+      "dir": "~/.claude-work",
+      "variant": "pinned"
+    },
+    {
+      "kind": "claude",
+      "dir": "~/.claude-api",
+      "variant": "inherit"
+    },
+    {
+      "kind": "codex",
+      "dir": "~/.codex"
+    },
+    {
+      "kind": "codex",
+      "dir": "~/.codex-personal"
+    },
+    {
+      "kind": "antigravity",
+      "dir": "~/.gemini/config"
+    },
+    {
+      "kind": "opencode",
+      "dir": "~/.config/opencode"
+    },
+    {
+      "kind": "opencode",
+      "dir": "~/.opencode-personal/config/opencode"
+    },
+    {
+      "kind": "opencode",
+      "dir": "~/.opencode-work/config/opencode"
+    },
+    {
+      "kind": "kiro",
+      "dir": "~/.kiro/steering"
+    }
+  ]
+}

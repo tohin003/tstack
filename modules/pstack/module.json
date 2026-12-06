@@ -1,0 +1,35 @@
+{
+  "description": "pstack workflows (playbooks, review panels) with its role models set to the agreement's tiers.",
+  "targets": {
+    "claude": {
+      "plugins": [
+        {
+          "id": "pstack@pstack-claude",
+          "source": "michael-denyer/pstack-claude",
+          "ref": "1ab6b82cbacb04897094e1a3870357882e1e616d"
+        }
+      ],
+      "links": [
+        {
+          "from": "models.{variant}.md",
+          "to": "pstack-models.md"
+        }
+      ],
+      "lines": [
+        {
+          "file": "CLAUDE.md",
+          "text": "@~/.agents/modules/pstack/models.{variant}.md"
+        }
+      ]
+    },
+    "codex": {
+      "plugins": [
+        {
+          "id": "pstack@pstack-claude",
+          "source": "michael-denyer/pstack-claude",
+          "ref": "1ab6b82cbacb04897094e1a3870357882e1e616d"
+        }
+      ]
+    }
+  }
+}

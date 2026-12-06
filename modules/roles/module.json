@@ -1,0 +1,22 @@
+{
+  "description": "The five roles as subagents: builder, builder-fast, builder-light, reviewer, verifier.",
+  "prepare": "prepare",
+  "targets": {
+    "claude": {
+      "links": [
+        {
+          "from": "claude-{variant}/*.md",
+          "to": "agents/"
+        }
+      ]
+    },
+    "codex": {
+      "links": [
+        {
+          "from": "codex/*.toml",
+          "to": "agents/"
+        }
+      ]
+    }
+  }
+}

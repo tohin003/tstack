@@ -1,0 +1,8 @@
+#!/bin/sh
+# modules/roles/prepare: writes claude-inherit/, the same roles on the session's own model, for
+# accounts that may use one model only. Run by `setup apply` before it links. Safe to run again.
+cd "$(dirname "$0")" || exit 1
+mkdir -p claude-inherit
+for f in claude-pinned/*.md; do
+  sed -e 's/^model: .*/model: inherit/' -e '/^effort: /d' "$f" >"claude-inherit/$(basename "$f")"
+done

@@ -1,0 +1,34 @@
+{
+  "description": "One command that runs a project's checks, and a stop gate that knows whether it ran on this exact tree.",
+  "test": "test.sh",
+  "targets": {
+    "claude": {
+      "hooks": [
+        {
+          "event": "SessionStart",
+          "run": "session-note.sh",
+          "timeout": 10
+        },
+        {
+          "event": "Stop",
+          "run": "stop-gate.py",
+          "timeout": 15
+        }
+      ]
+    },
+    "codex": {
+      "hooks": [
+        {
+          "event": "SessionStart",
+          "run": "session-note.sh",
+          "timeout": 10
+        },
+        {
+          "event": "Stop",
+          "run": "stop-gate.py",
+          "timeout": 15
+        }
+      ]
+    }
+  }
+}

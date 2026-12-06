@@ -1,0 +1,22 @@
+{
+  "description": "The session the user talks to is the advisor: it plans, briefs and checks; worker subagents write the code. A gate keeps the advisor's own code edits to a few lines.",
+  "test": "test.sh",
+  "targets": {
+    "claude": {
+      "lines": [
+        {
+          "file": "CLAUDE.md",
+          "text": "@~/.agents/modules/advisor/workers.{variant}.md"
+        }
+      ],
+      "hooks": [
+        {
+          "event": "PreToolUse",
+          "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+          "run": "advisor-gate.py",
+          "timeout": 10
+        }
+      ]
+    }
+  }
+}
