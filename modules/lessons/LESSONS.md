@@ -13,6 +13,8 @@ that project's own lessons file instead. One line per lesson:
 - 2026-12-06 · tstack tests · `setup check` runs each module test with `sh`, and one test used `<<<` and `$'\n'`, which stop under dash, the `sh` of most Linux machines → a test that `setup` or `.agents/checks` runs with `sh` must also pass under `dash`.
 - 2026-12-07 · tstack guard · a word from the command was handed to `glob` as a pattern with no try/except, and on Python 3.9 a bad bracket range crashed the guard, which then allowed the whole line, a force-push included → wrap any library call that compiles a pattern taken from the command, and test it under `/usr/bin/python3`.
 - 2026-12-07 · tstack verify · choosing the checks did work for every changed file, so 50,000 untracked files took a minute and the session-start hook timed out → collapse to distinct folders before walking the tree, and time any hook path that grows with the number of files.
+- 2026-12-07 · tstack guard · to stop a grep pattern being expanded as a file I skipped the word after `-e` and `-f` alike, but `-f` names a file to read, so `jq -f .en?` printed a secret the guard had refused before → before treating a flag's argument as harmless, read the tool's manual for that flag, and keep a test for the case the old code caught.
+- 2026-12-07 · tstack guard · I caught a hand-picked list of exception types around `glob`, and a RecursionError still reached the fail-open catch-all and allowed the line → any exception that can reach a fail-open catch-all is a bypass: catch broadly around the library call, and do the refusing outside the try.
 
 ## Promoted
 
