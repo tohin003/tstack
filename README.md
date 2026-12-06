@@ -15,7 +15,8 @@ everything it added to your profiles goes with it.
 ~/.agents/setup install-plugins   # install the plugins that enabled modules name, where missing
 ```
 
-A project's own setup always wins over this one (`~/Projects/offbook` is the model).
+tstack stands on its own in any repository: it needs no project setup to guard, verify and review.
+A project's own setup, where there is one, always wins over this one.
 
 ## The modules
 
@@ -23,9 +24,9 @@ A project's own setup always wins over this one (`~/Projects/offbook` is the mod
 |---|---|
 | `agreement` | `AGENTS.md`, the working agreement, and `CLAUDE.md`, which says how Claude Code carries it out. Loaded by every tool. |
 | `roles` | `builder`, `builder-fast`, `builder-light`, `reviewer`, `verifier` as subagents for Claude Code (Codex gets all but `builder-fast` and `builder-light`). |
-| `advisor` | The session the user talks to is the advisor; workers write the code. A worker sheet (model and effort per kind of slice) loaded into Claude's `CLAUDE.md`, and a gate that refuses the advisor's own code edits past a few lines in one file. Off for one session with `AGENTS_ADVISOR=off`, for one project with a `.agents/advisor-off` file; a project with its own `scripts/agent/` setup is skipped. |
-| `guard` | A hook that refuses, or asks you about, shell commands the agreement forbids. Its rules are data in `rules.json`; a project adds its own in `.agents/guard.json`. |
-| `verify` | `modules/verify/verify` runs a project's checks and records the result for the exact tree. The stop gate reads that record. A project lists its checks in `.agents/checks`. |
+| `advisor` | The session the user talks to is the advisor; workers write the code. A worker sheet (model and effort per kind of slice) loaded into Claude's `CLAUDE.md`, and a gate that refuses the advisor's own code edits past a few lines in one file. Off for one session with `AGENTS_ADVISOR=off`, for one project with a `.agents/advisor-off` file; a project with its own guard (`scripts/agent/guard-bash.py`) is skipped. |
+| `guard` | A hook that refuses, or asks you about, shell commands the agreement forbids, and refuses printing or reading a secret file (`.env`, key files, `.netrc`). Its rules are data in `rules.json`; a project adds its own in `.agents/guard.json`. |
+| `verify` | `modules/verify/verify` runs a project's checks and records the result for the exact tree. The stop gate reads that record. A project lists its checks in `.agents/checks`; without that file `verify` finds them for Node, Python, Rust, Go, Swift, Gradle, Maven, .NET, Dart and Flutter, Ruby, PHP, Elixir and Makefiles, at the root or in the subfolder you are in. |
 | `lessons` | `LESSONS.md`, a session-start reminder when lessons wait, and the `agent-retro` skill. |
 | `pstack` | The pstack plugin and its role models, set to the agreement's tiers. |
 | `truthstone` | The Truthstone plugin (AgentGuard under its current name). |
@@ -34,7 +35,29 @@ A project's own setup always wins over this one (`~/Projects/offbook` is the mod
 
 Folders in `skills/` were installed by other tools and are not part of this setup.
 `~/.agents/LESSONS.md` is a link to the log in `modules/lessons/`, kept for sessions that learned
-the older path.
+the older path. `~/.agents/AGENTS.md` is a link to the agreement, for tools that read that path.
+
+## Which tool gets what
+
+| Tool | `kind` in `profiles.json` | Agreement | Guard, stop gate, session notes | Roles | The two skills |
+|---|---|---|---|---|---|
+| Claude Code | `claude` | yes | yes, plus the advisor gate | five | yes |
+| Codex | `codex` | yes | yes | three | yes |
+| Gemini CLI | `gemini` | yes | yes | no | yes |
+| Antigravity | `antigravity` | yes | yes, in its CLI | no | its CLI reads Gemini's |
+| OpenCode | `opencode` | yes | no | no | no |
+| Kiro | `kiro` | yes | no | no | no |
+| Amp, Copilot CLI, Goose, Qwen Code, Windsurf, Cline, Roo Code | `other` | yes | no | no | no |
+| Warp | none needed | yes, it reads `~/.agents/AGENTS.md` | no | no | no |
+
+- **T3 Code** runs Claude Code or Codex with their own profiles, so it gets what that tool gets.
+- **A tool with no row** is one line in `profiles.json`: `{"kind": "other", "dir": "<its config
+  folder>", "file": "<the file it reads there>"}`, then `setup apply`. `file` defaults to `AGENTS.md`.
+  If the tool already has its own file by that name, `setup` reports it and leaves it alone: add the
+  agreement to that file by hand.
+- **Where no hook runs, nothing enforces the rules.** The agreement still tells the agent to follow
+  them, and `verify` is a plain command any agent can run.
+- pstack is a plugin for Claude Code and Codex here. Other tools install it their own way.
 
 ## How a module works
 
@@ -54,7 +77,7 @@ profile. `setup` is the only thing that touches a profile.
       "plugins": [{"id": "pstack@pstack-claude", "source": "owner/repo", "ref": "<commit>"}],
       "settings_lists": [{"key": "claudeMdExcludes", "value": "~/.claude/CLAUDE.md", "not_default": true}]
     },
-    "codex": {}, "antigravity": {}, "opencode": {}, "kiro": {}
+    "codex": {}, "gemini": {}, "antigravity": {}, "opencode": {}, "kiro": {}, "other": {}
   }
 }
 ```
@@ -67,21 +90,29 @@ profile. `setup` is the only thing that touches a profile.
   that is not ours.
 - **`lines`** make sure a file in the profile holds one exact line. The line must start with
   `@~/.agents/modules/`.
-- **`hooks`** run a file from the module at a hook event. For Claude Code the entry goes into the
-  profile's `settings.json`. For Codex all enabled modules' entries are written to
-  `.generated/<home>/hooks.json`, and the home's `hooks.json` links to it. Every hook command is
-  built the same way and allows the action when the file or its interpreter is missing.
+- **`hooks`** run a file from the module at a hook event. For Claude Code and Gemini CLI the entry
+  goes into the profile's `settings.json`. For Codex and Antigravity all enabled modules' entries are
+  written to one file under `.generated/`, and the profile's `hooks.json` links to it. `timeout` is
+  in seconds here; `setup` writes it in the unit the tool wants. Each tool names its own events and
+  tools, and a hook script is told whose format to speak by a flag in `args` (`--codex`, `--gemini`,
+  `--agy`; none means Claude Code). Every hook command is built the same way and allows the action
+  when the file or its interpreter is missing.
 - **`plugins`** name a plugin the module needs. `setup apply` turns the plugin on where it is
   installed and reports where it is not; `setup install-plugins` installs it, held at `ref`.
   Switching the module off turns the plugin off without uninstalling it.
-- **`settings_lists`** make sure a list in a Claude `settings.json` holds a value. With
-  `not_default` the entry skips the profile marked `default` in `profiles.json`.
+- **`settings_lists`** make sure a list in a Claude or Gemini `settings.json` holds a value. A
+  dotted `key` (`context.fileName`) is a path into nested objects. `default` is the tool's own value
+  when the key is missing: the list starts from it, and when taking our value out leaves only the
+  default, the key is removed. With `not_default` the entry skips the profile marked `default` in
+  `profiles.json`.
 - **`{variant}`** in `from` and `text` becomes the profile's `variant` (`pinned` or `inherit`).
+  **`{file}`** in `to` becomes the profile's `file`.
 
-`profiles.json` lists the profiles: `kind` (`claude`, `codex`, `antigravity`, `opencode`, `kiro`),
-`dir`, and for Claude a `variant`. `inherit` is for an account that may use one model only: its
-roles run on the session's model. `skip` names modules a profile leaves out. A profile whose
-folder does not exist is ignored.
+`profiles.json` lists the profiles: `kind` (`claude`, `codex`, `gemini`, `antigravity`, `opencode`,
+`kiro`, `other`), `dir`, for Claude a `variant`, and for `other` a `file`. `inherit` is for an
+account that may use one model only: its roles run on the session's model. `skip` names modules a
+profile leaves out. A profile whose folder does not exist is ignored, so the file can list tools
+and accounts that only some machines have.
 
 ### What `setup` owns
 
@@ -110,6 +141,11 @@ time `setup` changes a `settings.json` or a Codex `config.toml` it keeps a copy 
   project. Without it, `verify` works them out from `package.json`, `pyproject.toml`, `Cargo.toml`,
   `go.mod` or a `Makefile`.
 - **Add a profile.** Add it to `profiles.json`, then `setup apply` and `setup install-plugins`.
+- **Add a tool.** See "Which tool gets what": one line of kind `other` in `profiles.json`.
+- **Change which files count as secret.** Everywhere: `secrets` in `modules/guard/rules.json`. One
+  project: `secrets` in its `.agents/guard.json`.
+- **Check tstack itself.** `~/.agents/modules/verify/verify` from `~/.agents` runs every module's
+  test and the setup self-test (`.agents/checks`).
 - **Add a module.** Make a folder with a `module.json`, then `setup apply`. Do not give a skill the
   name of a project skill: in Claude Code a personal skill hides a project skill.
 - **Change pstack's role models.** Edit `modules/pstack/models.pinned.md`, not `/setup-pstack`.
@@ -144,15 +180,20 @@ when the user asks, then `git -C ~/.agents pull` and `setup apply` on the other 
 ## Known limits
 
 - The guard is a seat belt against mistakes, not a sandbox. It reads a command line; it cannot see
-  inside a script, a variable or `$(...)`.
+  inside a script, a variable or `$(...)`. For secret files it checks the shell and the tool that
+  reads one file; a search tool that prints matching lines is not checked.
 - Without a verify record, the stop gate reads the transcript, which only Claude Code provides. In
-  Codex it then goes by the git state alone and may ask once even though a check ran.
+  Codex, Gemini CLI and Antigravity it then goes by the git state alone and may ask once even
+  though a check ran.
 - In Codex the reviewer and verifier are read-only by instruction only.
 - A Codex home that already has its own `AGENTS.md` gets the agreement as `AGENTS.override.md`.
   Codex then reads the agreement and no longer reads the older file (`~/.codex` is such a home).
 - `setup apply` turns a module's plugin on wherever it is installed, even if you turned it off by
   hand. To keep one off in a single profile, name the module in that profile's `skip`.
-- Antigravity gets the agreement and pstack. OpenCode and Kiro get the agreement only.
+- What each tool gets is in "Which tool gets what". The roles and the advisor gate need subagents
+  and exist only where that table says.
+- Gemini CLI's "ask the human" answer is in its code but not in its hook documentation, so a
+  Gemini update could turn the guard's asks there into plain allows. Its refusals are documented.
 - Truthstone acts only inside a git repository, and only in Claude Code and Codex.
 - The advisor gate is Claude Code only. It sees the file tools, not the shell, and charges an edit
   before it runs, so a failed edit still counts. A T3 Code `delegate_task` child on a Claude target

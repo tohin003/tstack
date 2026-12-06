@@ -18,8 +18,9 @@ Claude Code carries it out.
   `pstack-models.md` in this profile, which is the same sheet for every account.
 - **Hooks** in this profile's `settings.json` do what must happen every time:
   - at session start, the checks `verify` found for this project, and a line when lessons wait;
-  - before a shell command, the guard. When it refuses, do not look for another way to run the
-    command: tell the user. When it asks, the user decides; do not rephrase the command to avoid it;
+  - before a shell command or a file read, the guard. When it refuses, do not look for another way
+    to run the command: tell the user. When it asks, the user decides; do not rephrase the command
+    to avoid it;
   - when you finish with changed code that `verify` has not checked, the stop gate asks once;
   - before you edit a code file yourself, the advisor gate. It lets workers write freely and stops
     you past a few lines in one file. When it refuses, delegate the slice; if the user asked you to

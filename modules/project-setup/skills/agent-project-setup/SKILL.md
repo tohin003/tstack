@@ -5,7 +5,7 @@ description: Give a project its own agent layer on top of the shared setup - its
 
 # Project setup
 
-The shared setup in `~/.agents/` holds only what is true in every project. A project that is worked on often needs what is true only there: the commands that must never run, the files that are generated, where tests live, what "done" means. This skill writes that layer. `~/Projects/offbook` is the worked example; read its `AGENTS.md` and one file in `docs/agents/` before you start.
+The shared setup in `~/.agents/` holds only what is true in every project. A project that is worked on often needs what is true only there: the commands that must never run, the files that are generated, where tests live, what "done" means. This skill writes that layer. The table and steps below are the whole pattern: no other project needs to be read first.
 
 Everything you write must come from the code and from the user, never from a guess. A rule you cannot point to a reason for does not go in.
 
@@ -34,10 +34,12 @@ Do not copy the shared agreement's steps, roles or general rules into the projec
    {
      "refuse": [{"run": "scripts/server/*", "why": "these act on production"}, {"cmd": "tofu"}],
      "ask": [{"cmd": "make", "args": ["deploy"]}],
-     "secrets": [".env", "infra/secrets/*.env"],
+     "secrets": ["infra/secrets/*.env"],
      "shared_branches": ["develop"]
    }
    ```
+
+   `.env` files, key files and the common shared branches are covered everywhere already (`~/.agents/modules/guard/rules.json`); list only what this project adds.
 
    Then prove each rule with the guard itself: pass a matching command as JSON to `~/.agents/modules/guard/guard.py` and read the exit code, as `~/.agents/modules/guard/test.sh` does.
 5. **Write the rules.** Only those a new agent would break: generated files that must not be edited by hand, migrations that only add, interfaces every route must go through, text rules for what users read. Number them. Each one names the reason in a few words.
