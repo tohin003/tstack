@@ -473,7 +473,7 @@ listin "$tmp/nothing/a/b" >/dev/null; expect "subfolder: nothing found stays exi
 # monorepo: the changed files decide
 m="$tmp/mono2"
 mkrepo "$m"
-mkdir -p "$m/web/src/deep" "$m/web/.agents" "$m/api/.agents" "$m/docs"
+mkdir -p "$m/web/src/deep" "$m/web/.agents" "$m/api/.agents" "$m/lib"
 printf 'pwd >ran.txt\n' >"$m/web/.agents/checks"
 printf 'pwd >ran.txt\n' >"$m/api/.agents/checks"
 : >"$m/web/src/a.py" && : >"$m/api/b.py"
@@ -486,13 +486,15 @@ git -C "$m" add -A && git -C "$m" commit -q -m web
 echo 1 >>"$m/api/b.py"
 expect "monorepo: session in web, change only in api gives api's checks" "$A" "$(listin "$m/web/src")"
 expect "monorepo: root session, change in api gives api's checks" "$A" "$(listin "$m")"
-echo 1 >>"$m/docs/x.py"
+echo 1 >>"$m/lib/x.py"
 expect "monorepo: a change in a folder without checks leads nowhere, api still decides" "$A" "$(listin "$m/web")"
+out=$(vin "$m" --list); lacks "monorepo: --list prints only the list" "$out" "No checks cover"
 echo 1 >>"$m/web/src/a.py"
 expect "monorepo: changes in both give both, sorted" "$A
 $W" "$(listin "$m")"
-out=$(vin "$m/docs"); rc=$?
+out=$(vin "$m/lib"); rc=$?
 expect "monorepo: both folders' checks pass" 0 $rc
+has "monorepo: a changed folder without checks is named" "$out" "No checks cover the changes in lib."
 has "monorepo: the line names every folder" "$out" "Checks from subfolders api, web."
 has "monorepo: progress lines carry the folder" "$out" "[2/2] web: pwd >ran.txt"
 has "monorepo: the table carries the folder" "$out" "api: pwd >ran.txt"
@@ -509,6 +511,31 @@ echo 1 >>"$m/README.py"
 expect "monorepo: a change at the root leads nowhere, the current folder decides" "$W" "$(listin "$m/web/src")"
 mkdir "$m/.agents" && printf 'true\n' >"$m/.agents/checks"
 expect "monorepo: a root with checks ignores subfolders" "$(tab 'true\ttrue')" "$(listin "$m")"
+
+rm -rf "$m/.agents"
+git -C "$m" checkout -q -- . && git -C "$m" clean -q -fd
+echo 1 >>"$m/web/src/a.py"; echo 1 >>"$m/api/b.py"
+out=$(vin "$m"); lacks "monorepo: no uncovered line when every changed folder has checks" "$out" "No checks cover"
+mkdir -p "$m/tools/a/b" "$m/tools/c"
+echo 1 >>"$m/tools/a/x.py"; echo 1 >>"$m/tools/a/b/y.py"; echo 1 >>"$m/tools/c/z.py"
+out=$(vin "$m")
+has "monorepo: uncovered folders are the top-most ones, sorted" "$out" "No checks cover the changes in tools/a, tools/c."
+for d in 1 2 3 4 5 6; do mkdir "$m/u$d"; echo 1 >>"$m/u$d/x.py"; done
+out=$(vin "$m"); has "monorepo: at most five uncovered folders, then a count" "$out" "No checks cover the changes in tools/a, tools/c, u1, u2, u3 and 3 more."
+mkdir "$m/.agents" && printf 'true\n' >"$m/.agents/checks"
+out=$(vin "$m"); lacks "monorepo: no uncovered line when the root has checks" "$out" "No checks cover"
+
+# many changed files in a few folders: each folder is examined once, so this is quick
+big="$tmp/big"
+mkrepo "$big"
+for d in 1 2 3 4; do
+  mkdir -p "$big/d$d/sub"
+  python3 -c 'import sys; [open("%s/f%d.ts" % (sys.argv[1], i), "w").close() for i in range(1500)]' "$big/d$d/sub"
+done
+t0=$(date +%s)
+listin "$big" >/dev/null
+[ $(($(date +%s) - t0)) -le 20 ]
+expect "monorepo: 6000 changed files in 4 folders are chosen quickly" 0 $?
 
 # ---- the Python files under the system Python 3.9 as well --------------------------------------------
 
