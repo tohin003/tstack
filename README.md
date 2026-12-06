@@ -28,7 +28,7 @@ A project's own setup, where there is one, always wins over this one.
 | `guard` | A hook that refuses, or asks you about, shell commands the agreement forbids, and refuses printing or reading a secret file (`.env`, key files, `.netrc`). Its rules are data in `rules.json`; a project adds its own in `.agents/guard.json`. |
 | `verify` | `modules/verify/verify` runs a project's checks and records the result for the exact tree. The stop gate reads that record. A project lists its checks in `.agents/checks`; without that file `verify` finds them for Node, Python, Rust, Go, Swift, Gradle, Maven, .NET, Dart and Flutter, Ruby, PHP, Elixir and Makefiles, at the root, or else in the subfolders your changes are in. |
 | `lessons` | `LESSONS.md`, a session-start reminder when lessons wait, and the `agent-retro` skill. |
-| `pstack` | The pstack plugin and its role models, set to the agreement's tiers. |
+| `pstack` | Lauren Tan's pstack: her own Claude Code build from `cursor/plugins`, held at one commit, with its role models set to the agreement's tiers and a session-start note that says where its files are. Codex gets the community port `michael-denyer/pstack-claude`, because the original has no Codex build. `modules/pstack/README.md` says how this was checked, what her workflow is and where tstack carries it. |
 | `truthstone` | The Truthstone plugin (AgentGuard under its current name). Switched off in this repository: `setup enable truthstone` turns it on. |
 | `code-graph` | Refreshes a project's code-review-graph after each edit. |
 | `project-setup` | The `agent-project-setup` skill, which gives a project its own layer. |
@@ -57,7 +57,8 @@ the older path. `~/.agents/AGENTS.md` is a link to the agreement, for tools that
   agreement to that file by hand.
 - **Where no hook runs, nothing enforces the rules.** The agreement still tells the agent to follow
   them, and `verify` is a plain command any agent can run.
-- pstack is a plugin for Claude Code and Codex here. Other tools install it their own way.
+- pstack is the original in Claude Code and a community port in Codex (see the `pstack` row above).
+  Other tools install it their own way.
 
 ## How a module works
 
@@ -74,7 +75,7 @@ profile. `setup` is the only thing that touches a profile.
       "links":   [{"from": "claude-{variant}/*.md", "to": "agents/"}],
       "lines":   [{"file": "CLAUDE.md", "text": "@~/.agents/modules/agreement/CLAUDE.md"}],
       "hooks":   [{"event": "PreToolUse", "matcher": "Bash", "run": "guard.py", "args": "", "timeout": 10, "status": ""}],
-      "plugins": [{"id": "pstack@pstack-claude", "source": "owner/repo", "ref": "<commit>"}],
+      "plugins": [{"id": "pstack@cursor-plugins", "source": "owner/repo", "ref": "<commit>"}],
       "settings_lists": [{"key": "claudeMdExcludes", "value": "~/.claude/CLAUDE.md", "not_default": true}]
     },
     "codex": {}, "gemini": {}, "antigravity": {}, "opencode": {}, "kiro": {}, "other": {}
@@ -99,7 +100,9 @@ profile. `setup` is the only thing that touches a profile.
   when the file or its interpreter is missing.
 - **`plugins`** name a plugin the module needs. `setup apply` turns the plugin on where it is
   installed and reports where it is not; `setup install-plugins` installs it, held at `ref`.
-  Switching the module off turns the plugin off without uninstalling it.
+  Switching the module off turns the plugin off without uninstalling it. An entry with
+  `"retired": true` names a plugin this setup used to install: it is switched off wherever it is
+  still installed, and never installed again.
 - **`settings_lists`** make sure a list in a Claude or Gemini `settings.json` holds a value. A
   dotted `key` (`context.fileName`) is a path into nested objects. `default` is the tool's own value
   when the key is missing: the list starts from it, and when taking our value out leaves only the
@@ -152,7 +155,11 @@ time `setup` changes a `settings.json` or a Codex `config.toml` it keeps a copy 
   test and the setup self-test (`.agents/checks`).
 - **Add a module.** Make a folder with a `module.json`, then `setup apply`. Do not give a skill the
   name of a project skill: in Claude Code a personal skill hides a project skill.
-- **Change pstack's role models.** Edit `modules/pstack/models.pinned.md`, not `/setup-pstack`.
+- **Change pstack's role models.** Edit `modules/pstack/models.pinned.md`. Do not run
+  `/pstack:setup-pstack`: from any account it writes `~/.claude/rules/pstack-models.md`, which is a
+  link to that file.
+- **Move pstack to a newer version.** Compare first with the commands in `modules/pstack/README.md`,
+  then follow the next entry.
 - **Move a plugin to a newer version.** Read the changes, set the new commit as `ref` in the
   module's `module.json`, then remove the plugin's marketplace in each profile and run
   `setup install-plugins`.
@@ -177,8 +184,10 @@ Start each tool, and each account of it, once before `setup apply`, so that its 
 If `~/.agents` is already there, do not delete it: `git init -b main`, add the remote, `git fetch`,
 then `git checkout -t origin/main`. A profile that exists on one machine only still goes in
 `profiles.json`; the other machine skips it. To carry a change across, commit and push it here
-when the user asks, then `git -C ~/.agents pull --rebase --autostash` and `setup apply` on the
-other machine. Sessions on every machine add lines to `modules/lessons/LESSONS.md`, so a plain
+when the user asks, then `git -C ~/.agents pull --rebase --autostash` and `setup install-plugins`
+on the other machine: it installs any plugin the change added, then applies. A plain `apply` there
+would switch a retired plugin off before its replacement is installed. When an install fails the
+retired plugin is switched off all the same, so run `setup install-plugins` again. Sessions on every machine add lines to `modules/lessons/LESSONS.md`, so a plain
 `pull` stops on that file. Settle a conflict in its Inbox by keeping both sides' lines.
 
 ## One-time steps
@@ -214,6 +223,10 @@ other machine. Sessions on every machine add lines to `modules/lessons/LESSONS.m
 - Gemini CLI's "ask the human" answer is in its code but not in its hook documentation, so a
   Gemini update could turn the guard's asks there into plain allows. Its refusals are documented.
 - Truthstone acts only inside a git repository, and only in Claude Code and Codex.
+- The original pstack was written for Cursor. In Claude Code all its skills but `setup-pstack` load
+  from a slash command or by path, not through the Skill tool, and a step that needs a Cursor-only
+  feature (`/deslop`, `control-ui`, Bugbot, Automations) is skipped with a line in the reply. The
+  community port in Codex differs from the original in about a fifth of its files.
 - The advisor gate is Claude Code only. It sees the file tools, not the shell, and charges an edit
   before it runs, so a failed edit still counts. A T3 Code `delegate_task` child on a Claude target
   is a top-level session, so the gate treats it as an advisor too.

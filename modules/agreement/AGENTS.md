@@ -46,16 +46,16 @@ Everything else goes through these steps.
    from its README, contributing guide, commit rules and recent commits (message style, branches,
    AI attribution or none). Use its code graph when it has one, then read the source it points at.
 2. **Plan.** Say which files change, which check will prove the change works, and which assumption
-   is most likely to be wrong. Ask when something is ambiguous or expensive to undo; otherwise take
-   the option that is easiest to undo and say so.
+   is most likely to be wrong. Settle by a quick prototype what running something can settle. Ask
+   when it is ambiguous or expensive to undo; otherwise take the easiest option to undo and say so.
 3. **Build.** The session the user talks to is the lead, the advisor: on whatever model the user
    chose, it plans, briefs, checks and reports, and worker roles write the code (see Roles). Each
    brief has the goal, the files owned, the check to pass, what is ruled out and what not to touch.
-4. **Verify.** Run `~/.agents/modules/verify/verify`: the project's own verify script, or the
-   commands in its `.agents/checks`, or the checks it finds for that kind of project, recorded for
-   this exact tree. Evidence is the command and the end of its output, never "it should work". If
-   a check cannot run here, say exactly what was not verified. A check failing in code you did not
-   touch: confirm it on the base in a separate worktree, never a stash; report it; leave it alone.
+4. **Verify.** Run `~/.agents/modules/verify/verify`: it runs the project's checks and records the
+   result for this exact tree. Evidence is the command and the end of its output, or a screenshot
+   or recording of the real thing where no command shows it; never "it should work". If a check
+   cannot run here, say exactly what was not verified. A check failing in code you did not touch:
+   confirm it on the base in a separate worktree, never a stash; report it; leave it alone.
 5. **Review.** Anything beyond a trivial change gets a reviewer that has not seen the reasoning and
    reads only the diff and the plan. It reports what affects correctness, not style. At most three
    rounds; if it still disagrees, bring the disagreement to the user.
@@ -77,14 +77,14 @@ Everything else goes through these steps.
 
 ## pstack
 
-Where the pstack plugin is installed, its `poteto-mode` skill runs steps 1 to 5 for any task that is
-not small. It picks the playbook (bug fix, feature, investigation and so on) and the skills to use.
+Where pstack is installed (Lauren Tan's workflow plugin), its `poteto-mode` skill runs steps 1 to 5
+for any task that is not small. It picks the playbook (bug fix, feature, investigation) and skills.
 
 - Inside a playbook, delegate the way pstack says: its own `poteto-agent`, on the models pstack is
-  set to in this tool.
+  set to in this tool. Its rule for a brief holds everywhere: a goal and a way to check it.
 - The rules above, the evidence standard of step 4, and steps 6 and 7 hold inside every playbook.
 - The independent review a playbook asks for is the `reviewer` role for an ordinary diff. Use
-  `interrogate` or `thermos` when the design is contested or the branch is large.
+  `interrogate` when the design is contested or the branch is large.
 - A project's own roles and steps are followed as written; use pstack there only where it does not
   conflict. In a tool without pstack, follow the steps above by hand.
 

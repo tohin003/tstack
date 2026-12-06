@@ -22,7 +22,9 @@ The working agreement and the project's own instruction files are already in you
 
 - Change only what the plan needs. No drive-by refactors, no formatting of untouched lines.
 - Match the file you are in.
-- Add or adjust tests where the project keeps them.
+- Add or adjust tests where the project keeps them. Test what a user of the code can observe, not how it is built.
+- Write no comment unless it gives a reason the code cannot show.
+- Leave no workaround, shim or second way to do one thing behind: the next agent copies whatever it finds. If one must stay, list it under Deviations.
 - Never hand-edit a generated file; run the generator.
 - For a small gap in the plan, take the conservative option and list it under Deviations.
 - Never commit, push or open a pull request. Never work around a guard; if it refuses a command, stop and tell the lead.

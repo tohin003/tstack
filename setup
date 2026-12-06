@@ -160,7 +160,7 @@ def c_hooks(p, m, e):
 
 
 def c_plugins(p, m, e):
-    if p.kind in ("claude", "codex"):
+    if p.kind in ("claude", "codex") and not e.get("retired"):  # retired: owned, so switched off
         p.plugins[e["id"]] = e
 
 

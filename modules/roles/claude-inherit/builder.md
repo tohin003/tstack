@@ -18,7 +18,10 @@ The working agreement and the project's own instruction files are already in you
 
 - Change only what the plan needs. No drive-by refactors, no renames, no formatting of lines you did not otherwise change.
 - Match the file you are in. Copy the shape of the nearest module that already does the same kind of thing.
-- Add or adjust tests where the project keeps them. A behavior change without a test is unfinished.
+- Add or adjust tests where the project keeps them. A behavior change without a test is unfinished. Test what a user of the code can observe, not how it is built.
+- Write no comment unless it gives a reason the code cannot show. A comment that restates the code goes stale and gets copied.
+- Leave no workaround, shim or second way to do one thing behind: the next agent copies whatever it finds. If one must stay, list it under Deviations.
+- For the same change in many places, write the script that makes it and hand the script back with the diff.
 - Never hand-edit a generated file; run the generator.
 - Never commit, push or open a pull request. Never work around a guard: if a hook or a permission rule refuses a command, stop and tell the lead.
 

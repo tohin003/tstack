@@ -16,6 +16,24 @@ This account may use one model only, so every worker runs on the session's model
 | Review of every non-trivial diff | `reviewer` | `high` |
 | Running the checks | `verifier` | `medium` |
 
+- **A brief is a goal and a way to check it, in your own words.** Not a list of skills, and not
+  your theory of the cause: a worker handed a theory returns it confirmed.
+- **One worker first.** Run workers side by side only on slices that each end in their own check,
+  in an area where one worker's output has already held up.
+- **Spend on verification.** Ask each worker for evidence you can look at: the command and its
+  output, a screenshot, a recording, a trace. Read that before the prose of its report.
+- **A correction you make twice becomes a check**: a lint rule, a test, a guard rule, a line in
+  `.agents/checks`. Another sentence of instructions is the last resort.
+- **Scripts do the mechanical part.** Where a change repeats, have the worker write the script and
+  hand it back, so the reviewer can run it again.
+- **A second opinion would need another model**, which this account does not have. The `reviewer`
+  role is still the review step 5 asks for; say in the report that it ran on the same model.
+- **Small changes that can be reverted alone.** Split the work so a person can read each part in
+  one sitting.
+
+These seven come from Lauren Tan's practice, whose pstack this setup runs. Her words and the
+sources are in `~/.agents/modules/pstack/README.md`.
+
 A worker that answers "this needs builder" gets the slice again one tier up, with what it found.
 A worker's "done" is a claim: the advisor reads the diff and runs `verify` before accepting it.
 When the user explicitly asks the advisor to write the code itself and the gate refuses, say so

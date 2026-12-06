@@ -1,24 +1,37 @@
 {
   "description": "pstack workflows (playbooks, review panels) with its role models set to the agreement's tiers.",
+  "test": "test.sh",
   "targets": {
     "claude": {
       "plugins": [
         {
+          "id": "pstack@cursor-plugins",
+          "source": "cursor/plugins",
+          "ref": "ab87fbc2134ca71833bfb23e44ac4cb398960053"
+        },
+        {
           "id": "pstack@pstack-claude",
-          "source": "michael-denyer/pstack-claude",
-          "ref": "1ab6b82cbacb04897094e1a3870357882e1e616d"
+          "retired": true
         }
       ],
       "links": [
         {
           "from": "models.{variant}.md",
-          "to": "pstack-models.md"
+          "to": "rules/pstack-models.md"
         }
       ],
-      "lines": [
+      "settings_lists": [
         {
-          "file": "CLAUDE.md",
-          "text": "@~/.agents/modules/pstack/models.{variant}.md"
+          "key": "claudeMdExcludes",
+          "value": "~/.claude/rules/pstack-models.md",
+          "not_default": true
+        }
+      ],
+      "hooks": [
+        {
+          "event": "SessionStart",
+          "run": "session-note.sh",
+          "timeout": 10
         }
       ]
     },

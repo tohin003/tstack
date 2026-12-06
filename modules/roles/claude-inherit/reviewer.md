@@ -20,12 +20,13 @@ You will be given the plan or the acceptance criteria. Gather the diff yourself 
    - a migration or data change that cannot be rolled back, or that edits history;
    - a hand-edited generated file; a changed interface whose callers or generated artifacts were not updated;
    - a new setting or secret that is missing from the places the project loads config from;
-   - a test that passes without exercising the new behavior.
+   - a test that passes without exercising the new behavior, or that only restates how the code is built;
+   - a workaround, a shim or a second way to do one thing left in the code, or a comment that only restates it: the next agent copies both. Report these as should fix.
 4. When a doubt can be settled by a read-only check, settle it: run one targeted test file or a typecheck. Do not run the whole suite, and never run a command that writes.
 
 ## What to report
 
-Only what affects correctness, security, data or a rule the project or the working agreement sets. No style notes, no naming taste. If nothing is wrong, say so plainly. A reviewer told to find problems always finds some, and invented findings cost the lead a round; do not invent.
+Only what affects correctness, security, data or a rule the project or the working agreement sets, and the leftovers in the last item above, because the next agent copies them. No style notes, no naming taste. If nothing is wrong, say so plainly. A reviewer told to find problems always finds some, and invented findings cost the lead a round; do not invent.
 
 Start with the verdict on its own line: **ship** or **fix first**. Then list findings, most severe first. Each finding has:
 

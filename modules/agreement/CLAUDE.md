@@ -16,10 +16,16 @@ Claude Code carries it out.
   `delegate_task` child on Claude is itself gated as an advisor. End every brief by saying that
   the agent's last message is what you receive, and that if a hook makes it write again it repeats
   the whole report.
-- **pstack** is a plugin here; its skills are named `pstack:<name>`. Its role models come from
-  `pstack-models.md` in this profile, a link to this account's sheet in `~/.agents/modules/pstack/`.
+- **pstack** is a plugin here: Lauren Tan's own, the Claude Code build from `cursor/plugins`. All
+  its skills but `setup-pstack` load only from a slash command (`/pstack:<name>`), not through the
+  Skill tool. The session-start note names its folder: read `docs/harness/claude-code.md` there
+  once, then `skills/poteto-mode/SKILL.md`, and any other skill at `skills/<name>/SKILL.md`. Give
+  the path of `poteto-mode/SKILL.md` to each `pstack:poteto-agent`. Its role models come from
+  `rules/pstack-models.md` in this profile, a link to this account's sheet in
+  `~/.agents/modules/pstack/`. Change models in that sheet, never with `setup-pstack`.
 - **Hooks** in this profile's `settings.json` do what must happen every time:
-  - at session start, the checks `verify` found for this project, and a line when lessons wait;
+  - at session start, the checks `verify` found for this project, a line when lessons wait, and
+    where pstack's files are;
   - before a shell command or a file read, the guard. When it refuses, do not look for another way
     to run the command: tell the user. When it asks, the user decides; do not rephrase the command
     to avoid it;

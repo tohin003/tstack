@@ -128,7 +128,7 @@ JSON
     "$H/.amp" "$H/.copilot"
   for f in "$H/.claude" "$H/.claude-b"; do
     cat >"$f/plugins/installed_plugins.json" <<'JSON'
-{"version": 2, "plugins": {"pstack@pstack-claude": [{"scope": "user"}], "truthstone@truthstone": [{"scope": "user"}]}}
+{"version": 2, "plugins": {"pstack@cursor-plugins": [{"scope": "user"}], "truthstone@truthstone": [{"scope": "user"}]}}
 JSON
   done
   printf 'my own codex rules\n' >"$H/.codex/AGENTS.md"
@@ -150,8 +150,9 @@ GUARD_CMD='f="$HOME/.agents/modules/guard/guard.py"; [ -f "$f" ] && command -v p
 GUARD_CODEX_CMD='f="$HOME/.agents/modules/guard/guard.py"; [ -f "$f" ] && command -v python3 >/dev/null 2>&1 && exec python3 "$f" --codex; cat >/dev/null; exit 0'
 STOP_CMD='f="$HOME/.agents/modules/verify/stop-gate.py"; [ -f "$f" ] && command -v python3 >/dev/null 2>&1 && exec python3 "$f"; cat >/dev/null; exit 0'
 NOTE_CMD='f="$HOME/.agents/modules/lessons/session-note.sh"; [ -f "$f" ] && exec sh "$f"; cat >/dev/null; exit 0'
+PNOTE_CMD='f="$HOME/.agents/modules/pstack/session-note.sh"; [ -f "$f" ] && exec sh "$f"; cat >/dev/null; exit 0'
 GRAPH_CMD='f="$HOME/.agents/modules/code-graph/update.sh"; [ -f "$f" ] && exec sh "$f"; cat >/dev/null; exit 0'
-export GUARD_CMD GUARD_CODEX_CMD STOP_CMD NOTE_CMD GRAPH_CMD
+export GUARD_CMD GUARD_CODEX_CMD STOP_CMD NOTE_CMD PNOTE_CMD GRAPH_CMD
 
 # ---------------------------------------------------------------------------------------------
 echo "-- usage and exit codes"
@@ -199,20 +200,21 @@ t "gemini AGENTS.md beside the antigravity profile inside it" islink "$H/.gemini
 t "antigravity hooks.json kept although ~/.gemini is swept" islink "$H/.gemini/config/hooks.json" "$H/.agents/.generated/antigravity/.gemini/config/hooks.json"
 t "agent-retro skill (claude)" islink "$H/.claude/skills/agent-retro" "$M/lessons/skills/agent-retro"
 t "agent-project-setup skill (claude-b)" islink "$H/.claude-b/skills/agent-project-setup" "$M/project-setup/skills/agent-project-setup"
-t "pstack models pinned" islink "$H/.claude/pstack-models.md" "$M/pstack/models.pinned.md"
-t "pstack models inherit" islink "$H/.claude-b/pstack-models.md" "$M/pstack/models.inherit.md"
+t "pstack models pinned, in rules/" islink "$H/.claude/rules/pstack-models.md" "$M/pstack/models.pinned.md"
+t "pstack models inherit, in rules/" islink "$H/.claude-b/rules/pstack-models.md" "$M/pstack/models.inherit.md"
+t "no pstack models link in the profile root" test ! -L "$H/.claude/pstack-models.md" -a ! -L "$H/.claude-b/pstack-models.md"
 t "CLAUDE.md agreement line" grep -qxF '@~/.agents/modules/agreement/CLAUDE.md' "$H/.claude/CLAUDE.md"
-t "CLAUDE.md pstack pinned line" grep -qxF '@~/.agents/modules/pstack/models.pinned.md' "$H/.claude/CLAUDE.md"
-t "CLAUDE.md pstack inherit line (claude-b)" grep -qxF '@~/.agents/modules/pstack/models.inherit.md' "$H/.claude-b/CLAUDE.md"
+t "CLAUDE.md has no pstack line" bash -c "! grep -q 'modules/pstack/' '$H/.claude/CLAUDE.md' '$H/.claude-b/CLAUDE.md'"
+t "pstack session hook, exact command" jsel "$H/.claude/settings.json" '{"hooks": [{"type": "command", "command": E["PNOTE_CMD"], "timeout": 10}]} in d["hooks"]["SessionStart"]'
 t "default claude has no claudeMdExcludes" jsel "$H/.claude/settings.json" '"claudeMdExcludes" not in d'
-t "claude-b excludes the default CLAUDE.md" jsel "$H/.claude-b/settings.json" 'd["claudeMdExcludes"] == [H + "/.claude/CLAUDE.md"]'
+t "claude-b excludes the default CLAUDE.md and the default pstack sheet" jsel "$H/.claude-b/settings.json" 'd["claudeMdExcludes"] == [H + "/.claude/CLAUDE.md", H + "/.claude/rules/pstack-models.md"]'
 t "guard hook, exact command, Bash|Read matcher" jsel "$H/.claude/settings.json" '{"matcher": "Bash|Read", "hooks": [{"type": "command", "command": E["GUARD_CMD"], "timeout": 10}]} in d["hooks"]["PreToolUse"]'
 t "stop hook, exact command" jsel "$H/.claude/settings.json" '{"hooks": [{"type": "command", "command": E["STOP_CMD"], "timeout": 15}]} in d["hooks"]["Stop"]'
 t "lessons session hook, exact command" jsel "$H/.claude/settings.json" '{"hooks": [{"type": "command", "command": E["NOTE_CMD"], "timeout": 10}]} in d["hooks"]["SessionStart"]'
-t "two SessionStart groups (lessons, verify)" jsel "$H/.claude/settings.json" 'len(d["hooks"]["SessionStart"]) == 2'
+t "three SessionStart groups (lessons, pstack, verify)" jsel "$H/.claude/settings.json" 'len(d["hooks"]["SessionStart"]) == 3'
 t "code-graph hook skipped on the default profile" jsel "$H/.claude/settings.json" '"PostToolUse" not in d["hooks"]'
 t "code-graph hook on claude-b" jsel "$H/.claude-b/settings.json" '{"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": E["GRAPH_CMD"], "timeout": 30}]} in d["hooks"]["PostToolUse"]'
-t "pstack and truthstone enabled (claude)" jsel "$H/.claude/settings.json" 'd["enabledPlugins"] == {"pstack@pstack-claude": True, "truthstone@truthstone": True}'
+t "pstack and truthstone enabled (claude)" jsel "$H/.claude/settings.json" 'd["enabledPlugins"] == {"pstack@cursor-plugins": True, "truthstone@truthstone": True}'
 t "codex AGENTS.md left alone" test "$(cat "$H/.codex/AGENTS.md")" = "my own codex rules"
 t "codex AGENTS.override.md fallback link" islink "$H/.codex/AGENTS.override.md" "$M/agreement/AGENTS.md"
 t "clean codex gets AGENTS.md" islink "$H/.codex-clean/AGENTS.md" "$M/agreement/AGENTS.md"
@@ -242,7 +244,7 @@ for m in $(ls "$H/.agents/modules"); do
   after=$(inv)
   case $m in
     agreement) allow='modules/agreement/|^list ' ;;
-    pstack) allow='modules/pstack/|pstack@pstack-claude' ;;
+    pstack) allow='modules/pstack/|pstack@cursor-plugins|pstack@pstack-claude|^list .*pstack-models' ;;
     truthstone) allow='truthstone@truthstone' ;;
     *) allow="modules/$m/" ;;
   esac
@@ -258,6 +260,11 @@ for m in $(ls "$H/.agents/modules"); do
   t "enable $m removes .disabled" test ! -e "$M/$m/.disabled"
   t "enable $m restores everything" test "$(inv)" = "$before"
 done
+runo disable pstack
+t "pstack off: only its exclude goes, the agreement's stays" jsel "$H/.claude-b/settings.json" 'd["claudeMdExcludes"] == [H + "/.claude/CLAUDE.md"]'
+runo enable pstack
+runo apply
+t "pstack on again: its exclude is back" jsel "$H/.claude-b/settings.json" 'd["claudeMdExcludes"] == [H + "/.claude/CLAUDE.md", H + "/.claude/rules/pstack-models.md"]'
 
 # ---------------------------------------------------------------------------------------------
 echo "-- check: no writes, drift, tests"
@@ -333,7 +340,7 @@ foreign_ok "after disable all"
 t "disable all leaves no link into modules" test -z "$(inv | grep -E '^link .*modules/')"
 t "disable all leaves no module line in CLAUDE.md" test -z "$(inv | grep '^md ')"
 t "disable all leaves only the foreign hooks" test "$(inv | grep -c '^hook ')" -eq "$(inv | grep '^hook ' | grep -c 'echo foreign\|session-context.sh')"
-t "disable all switches our plugins off" jsel "$H/.claude/settings.json" 'd["enabledPlugins"]["pstack@pstack-claude"] is False and d["enabledPlugins"]["truthstone@truthstone"] is False'
+t "disable all switches our plugins off" jsel "$H/.claude/settings.json" 'd["enabledPlugins"]["pstack@cursor-plugins"] is False and d["enabledPlugins"]["truthstone@truthstone"] is False'
 t "disable all removes the generated codex hooks" test ! -e "$H/.agents/.generated/codex/hooks.json"
 t "disable all removes the codex hooks.json link" test ! -L "$H/.codex/hooks.json"
 t "disable all removes the generated antigravity hooks" test ! -e "$H/.agents/.generated/antigravity/.gemini/config/hooks.json"
@@ -457,7 +464,7 @@ t "no temp file left" test -z "$(ls "$H"/dotfiles | grep tmp)"
 echo "-- plugins: toggling and missing"
 mkhome
 cat >"$H/.claude/plugins/installed_plugins.json" <<'JSON'
-{"version": 2, "plugins": {"pstack@pstack-claude": []}}
+{"version": 2, "plugins": {"pstack@cursor-plugins": []}}
 JSON
 rm "$H/.claude-b/plugins/installed_plugins.json"
 cat >"$H/.codex/config.toml" <<'TOML'
@@ -471,18 +478,68 @@ cp "$H/.codex/config.toml" "$WORK/codex.orig"
 runo apply
 t "missing plugin makes apply exit 1" test "$RC" -eq 1
 t "claude: exact problem line" hasline "$OUT" "  problem: plugin truthstone@truthstone is not installed in $H/.claude (run: setup install-plugins)"
-t "claude-b: no installed_plugins.json means not installed" has "$OUT" "plugin pstack@pstack-claude is not installed in $H/.claude-b"
+t "claude-b: no installed_plugins.json means not installed" has "$OUT" "plugin pstack@cursor-plugins is not installed in $H/.claude-b"
 t "codex: missing table is the same problem" has "$OUT" "plugin truthstone@truthstone is not installed in $H/.codex (run: setup install-plugins)"
-t "claude: installed plugin enabled, missing one not created" jsel "$H/.claude/settings.json" 'd["enabledPlugins"] == {"pstack@pstack-claude": True}'
+t "claude: installed plugin enabled, missing one not created" jsel "$H/.claude/settings.json" 'd["enabledPlugins"] == {"pstack@cursor-plugins": True}'
 t "codex: enabled toggled, comment kept" cmp -s "$H/.codex/config.toml" <(sed 's/enabled = false/enabled = true/' "$WORK/codex.orig")
 runo disable pstack
-t "claude: disabled module sets the flag false" jsel "$H/.claude/settings.json" 'd["enabledPlugins"]["pstack@pstack-claude"] is False'
+t "claude: disabled module sets the flag false" jsel "$H/.claude/settings.json" 'd["enabledPlugins"]["pstack@cursor-plugins"] is False'
 t "codex: disabled module toggles back, every other byte kept" cmp -s "$H/.codex/config.toml" "$WORK/codex.orig"
 runo disable truthstone
 t "off module with no key: no key created" jsel "$H/.claude/settings.json" '"truthstone@truthstone" not in d["enabledPlugins"]'
 runo enable pstack
-t "enabling again sets true" jsel "$H/.claude/settings.json" 'd["enabledPlugins"]["pstack@pstack-claude"] is True'
+t "enabling again sets true" jsel "$H/.claude/settings.json" 'd["enabledPlugins"]["pstack@cursor-plugins"] is True'
 t "enabling again toggles codex back" cmp -s "$H/.codex/config.toml" <(sed 's/enabled = false/enabled = true/' "$WORK/codex.orig")
+
+# ---------------------------------------------------------------------------------------------
+echo "-- pstack: Claude profiles move from the port to the original, Codex keeps the port"
+mkhome
+for c in .claude:pinned .claude-b:inherit; do # the old state: link in the root, line in CLAUDE.md
+  ln -s "$M/pstack/models.${c#*:}.md" "$H/${c%:*}/pstack-models.md"
+  printf '# mine\n@~/.agents/modules/pstack/models.%s.md\n' "${c#*:}" >"$H/${c%:*}/CLAUDE.md"
+done
+cat >"$H/.claude/plugins/installed_plugins.json" <<'JSON'
+{"version": 2, "plugins": {"pstack@pstack-claude": [{"scope": "user"}], "pstack@cursor-plugins": [{"scope": "user"}], "truthstone@truthstone": [{"scope": "user"}]}}
+JSON
+printf '{"enabledPlugins": {"pstack@pstack-claude": true}}\n' >"$H/.claude/settings.json"
+mkdir -p "$H/.claude/rules"
+echo mine >"$H/.claude/rules/own.md"
+sed -i.bak 's/enabled = false  # a comment/enabled = true  # a comment/' "$H/.codex/config.toml" && rm "$H/.codex/config.toml.bak"
+cp "$H/.codex/config.toml" "$WORK/codex-port.orig"
+before=$(tree_sum "$H")
+runo check
+t "old state: check exits 1" test "$RC" -eq 1
+t "old state: check reports the port to switch off" hasline "$OUT" "  drift: disable plugin pstack@pstack-claude"
+t "old state: check reports the old link" hasline "$OUT" "  drift: remove link $H/.claude/pstack-models.md"
+t "old state: check reports the old line" hasline "$OUT" "  drift: remove line from $H/.claude-b/CLAUDE.md: @~/.agents/modules/pstack/models.inherit.md"
+t "old state: check changed no file" test "$(tree_sum "$H")" = "$before"
+runo apply
+t "old state: apply exits 0" test "$RC" -eq 0
+t "old state: apply switches the port off once" test "$(printf '%s\n' "$OUT" | grep -c 'disable plugin pstack@pstack-claude')" -eq 1
+t "old state: the retired port is never called not installed" hasnt "$OUT" "pstack@pstack-claude is not installed"
+t "old state: port off, original on" jsel "$H/.claude/settings.json" 'd["enabledPlugins"] == {"pstack@pstack-claude": False, "pstack@cursor-plugins": True, "truthstone@truthstone": True}'
+t "old state: a profile without the port gets no flag for it" jsel "$H/.claude-b/settings.json" '"pstack@pstack-claude" not in d["enabledPlugins"]'
+for c in .claude:pinned .claude-b:inherit; do
+  t "old state: old link gone (${c%:*})" test ! -L "$H/${c%:*}/pstack-models.md"
+  t "old state: old line gone (${c%:*})" bash -c "! grep -q 'modules/pstack/' '$H/${c%:*}/CLAUDE.md'"
+  t "old state: the user's CLAUDE.md line kept (${c%:*})" grep -qxF '# mine' "$H/${c%:*}/CLAUDE.md"
+  t "old state: rules/pstack-models.md made (${c%:*})" islink "$H/${c%:*}/rules/pstack-models.md" "$M/pstack/models.${c#*:}.md"
+done
+t "old state: a file already in rules/ is kept" test "$(cat "$H/.claude/rules/own.md")" = mine
+t "codex: the port stays on and config.toml keeps every other byte" cmp -s "$H/.codex/config.toml" <(sed 's/^enabled = false$/enabled = true/' "$WORK/codex-port.orig")
+t "codex: no pstack link and no pstack hook" test -z "$(inv | grep -E '\.codex.*(pstack-models|modules/pstack/)')"
+runo apply
+t "old state: second apply prints no changes" test "$OUT" = "Everything matches."
+t "old state: claude-b excludes the default pstack sheet" jsel "$H/.claude-b/settings.json" 'H + "/.claude/rules/pstack-models.md" in d["claudeMdExcludes"]'
+t "old state: the default profile has no claudeMdExcludes" jsel "$H/.claude/settings.json" '"claudeMdExcludes" not in d'
+printf '{"enabledPlugins": {"pstack@pstack-claude": true, "pstack@cursor-plugins": true, "truthstone@truthstone": true}}\n' >"$H/.claude/settings.json"
+runo apply
+t "the port switched on by hand is switched off again" jsel "$H/.claude/settings.json" 'd["enabledPlugins"]["pstack@pstack-claude"] is False'
+"$PYTHON" -c 'import re, sys; p = sys.argv[1]; t = open(p).read(); open(p, "w").write(re.sub(r"\[plugins\.\"pstack@pstack-claude\"\]\n[^\[]*", "", t))' "$H/.codex-clean/config.toml"
+t "codex-clean: the port table is gone" bash -c "! grep -q pstack-claude '$H/.codex-clean/config.toml'"
+runo apply
+t "codex still asks for the port" has "$OUT" "plugin pstack@pstack-claude is not installed in $H/.codex-clean (run: setup install-plugins)"
+t "...and no Claude profile does" hasnt "$OUT" "plugin pstack@pstack-claude is not installed in $H/.claude"
 
 # ---------------------------------------------------------------------------------------------
 echo "-- install-plugins with stub binaries"
@@ -502,28 +559,35 @@ exit 0
 SH
 chmod +x "$WORK/bin/claude-stub"
 cp "$WORK/bin/claude-stub" "$WORK/bin/codex-stub"
-PREF=$(grep -o '"ref": "[0-9a-f]*"' "$H/.agents/modules/pstack/module.json" | head -1 | cut -d'"' -f4)
-TREF=$(grep -o '"ref": "[0-9a-f]*"' "$H/.agents/modules/truthstone/module.json" | head -1 | cut -d'"' -f4)
+ref() { # ref <module> <kind> <plugin id>: the ref that module's target holds the plugin at
+  "$PYTHON" -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+print([e["ref"] for e in d["targets"][sys.argv[2]]["plugins"] if e["id"] == sys.argv[3]][0])' "$H/.agents/modules/$1/module.json" "$2" "$3"
+}
+PREF=$(ref pstack claude pstack@cursor-plugins)
+CREF=$(ref pstack codex pstack@pstack-claude)
+TREF=$(ref truthstone claude truthstone@truthstone)
 LOG="$WORK/stub.log"
 : >"$LOG"
 OUT=$(STUB_LOG="$LOG" AGENTS_CLAUDE_BIN="$WORK/bin/claude-stub" AGENTS_CODEX_BIN="$WORK/bin/codex-stub" CLAUDE_CONFIG_DIR=/leak "$PYTHON" "$SETUP" --home "$H" install-plugins 2>&1)
 RC=$?
-t "claude marketplace add with source#ref" grep -qxF "ARGS claude-stub plugin marketplace add michael-denyer/pstack-claude#$PREF" "$LOG"
-t "claude install with --scope user" grep -qxF "ARGS claude-stub plugin install pstack@pstack-claude --scope user" "$LOG"
+t "claude marketplace add with source#ref" grep -qxF "ARGS claude-stub plugin marketplace add cursor/plugins#$PREF" "$LOG"
+t "claude install with --scope user" grep -qxF "ARGS claude-stub plugin install pstack@cursor-plugins --scope user" "$LOG"
+t "claude: the retired port is never installed" bash -c "! grep -q 'claude-stub.*pstack-claude' '$LOG'"
 t "truthstone is installed too" grep -qxF "ARGS claude-stub plugin install truthstone@truthstone --scope user" "$LOG"
 t "truthstone ref used" grep -qxF "ARGS claude-stub plugin marketplace add tohin003/Truthstone#$TREF" "$LOG"
-t "codex marketplace add with --ref" grep -qxF "ARGS codex-stub plugin marketplace add michael-denyer/pstack-claude --ref $PREF" "$LOG"
+t "codex marketplace add with --ref" grep -qxF "ARGS codex-stub plugin marketplace add michael-denyer/pstack-claude --ref $CREF" "$LOG"
 t "codex plugin add" grep -qxF "ARGS codex-stub plugin add pstack@pstack-claude" "$LOG"
 t "CLAUDE_CONFIG_DIR is unset for the default profile" test "$(grep -cxF 'ENV claude CLAUDE_CONFIG_DIR=UNSET' "$LOG")" -eq 4
 t "CLAUDE_CONFIG_DIR is the profile dir for the others" test "$(grep -cxF "ENV claude CLAUDE_CONFIG_DIR=$H/.claude-b" "$LOG")" -eq 4
 t "the leaked value never reaches a claude run" test "$(grep -c 'CLAUDE_CONFIG_DIR=/leak' "$LOG")" -eq 0
 t "CODEX_HOME is set for each codex home" test "$(grep -cxF "ENV codex CODEX_HOME=$H/.codex" "$LOG")" -eq 4 -a "$(grep -cxF "ENV codex CODEX_HOME=$H/.codex-clean" "$LOG")" -eq 4
-t "commands are echoed" has "$OUT" "plugin marketplace add 'michael-denyer/pstack-claude#$PREF'"
+t "commands are echoed" has "$OUT" "plugin marketplace add 'cursor/plugins#$PREF'"
 t "apply runs after the install (and reports the still-missing plugin)" has "$OUT" "is not installed in $H/.claude"
 t "exit 1 while plugins remain missing" test "$RC" -eq 1
 : >"$LOG"
 OUT=$(STUB_LOG="$LOG" STUB_FAIL_MARKET=1 AGENTS_CLAUDE_BIN="$WORK/bin/claude-stub" AGENTS_CODEX_BIN="$WORK/bin/codex-stub" "$PYTHON" "$SETUP" --home "$H" install-plugins 2>&1)
-t "a failing marketplace add does not stop the install" grep -qxF "ARGS claude-stub plugin install pstack@pstack-claude --scope user" "$LOG"
+t "a failing marketplace add does not stop the install" grep -qxF "ARGS claude-stub plugin install pstack@cursor-plugins --scope user" "$LOG"
 t "a failing marketplace add does not stop codex either" grep -qxF "ARGS codex-stub plugin add pstack@pstack-claude" "$LOG"
 OUT=$(env -u AGENTS_CLAUDE_BIN -u AGENTS_CODEX_BIN PATH=/usr/bin:/bin "$PYTHON" "$SETUP" --home "$H" install-plugins 2>&1)
 RC=$?

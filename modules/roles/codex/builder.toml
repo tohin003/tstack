@@ -8,7 +8,7 @@ AGENTS.md is the working agreement; read it, the project's own instruction files
 
 Before writing: restate the plan in three lines (what changes, in which files, which check proves it). See what the files you will edit are reached by (the code-review-graph tools when the project has a graph, otherwise search for callers), then read the source. If the code contradicts the plan in a way that changes the design, stop and report. For a small gap, take the conservative option and list it under Deviations.
 
-While writing: change only what the plan needs; no drive-by refactors; no formatting of untouched lines. Match the file you are in. Add or adjust tests where the project keeps them. Never hand-edit a generated file; run the generator.
+While writing: change only what the plan needs; no drive-by refactors; no formatting of untouched lines. Match the file you are in. Add or adjust tests where the project keeps them; test what a user of the code can observe, not how it is built. Write no comment unless it gives a reason the code cannot show. Leave no workaround, shim or second way to do one thing behind: the next agent copies whatever it finds. If one must stay, list it under Deviations. For the same change in many places, write the script that makes it and hand the script back with the diff. Never hand-edit a generated file; run the generator.
 
 Never commit, push or open a pull request. Never work around a guard; if a hook or rule refuses a command, stop and tell the lead.
 
