@@ -3,7 +3,7 @@
 
 Run it from any folder of a project: `~/.agents/modules/verify/verify`. It finds the repository
 root (outside a repository it uses the current folder and writes no record), chooses the checks,
-runs each one from the root (or the subfolder, see below) with CI=1 and a time limit, and prints a table of the results with the
+runs each one from the root (or a subfolder, see below) with CI=1 and a time limit, and prints a table of the results with the
 last 20 lines of every check that did not pass. The first rule that matches picks the checks:
 
   1. an executable scripts/agent/verify.sh at the root is the only check;
@@ -16,11 +16,14 @@ last 20 lines of every check that did not pass. The first rule that matches pick
      and test when test/ exists), Ruby Gemfile (rubocop, rspec or rake test), PHP composer.json
      (lint and test scripts, else vendor/bin/phpunit), Elixir mix.exs (mix test), Makefile.
 
-Rules 2 and 3 also work for a project in a subfolder: when the root yields no checks and the current
-folder is below the root, each folder from the current one up to (not including) the root is tried
-in turn. The first with a .agents/checks file or detected checks supplies them and they run from
-that folder; a normal run then says which folder, relative to the root, in one line. A root that has
-checks always wins, and rule 1 looks at the root only.
+Rules 2 and 3 also work for projects in subfolders (a monorepo): when the root yields no checks, the
+changed files decide. For each file with an uncommitted change, the folders from its own up to (not
+including) the root are tried in turn, and the first with a .agents/checks file or detected checks
+supplies them. Every distinct folder's checks run from that folder, in sorted folder order, and a
+check is named `<folder relative to the root>: <name>`; a normal run says which folders in one
+line. When no changed file leads to such a folder (nothing changed, or not a git repository), each
+folder from the current one up to the root is tried in turn instead. A root that has checks always
+wins, and rule 1 looks at the root only.
 
 Options: --list prints the chosen checks as name<TAB>command and runs nothing; --timeout SECONDS
 changes the limit per check (default 540, which fits inside a ten-minute shell-tool limit). Exit 0
@@ -63,8 +66,8 @@ def stop_running(signum, frame):
         except OSError:
             pass
     sys.exit(128 + signum)
-NO_CHECKS_HELP = ("No checks found. Declare them in .agents/checks at the project root, one shell command "
-                  "per line (blank lines and lines starting with # are ignored).")
+NO_CHECKS_HELP = ("No checks found, so nothing was verified: say so in your report. A project lists its checks in "
+                  ".agents/checks at its root, one shell command per line; add that file only when the user asks.")
 
 
 def read(root, *parts):
@@ -191,20 +194,32 @@ def folder_checks(folder):
     return found
 
 
+def nearest(folder, top):
+    """(folder, checks) for the first folder from `folder` up to (not including) top that has checks, or None."""
+    while folder != top and folder.startswith(top + os.sep):
+        found = folder_checks(folder)
+        if found:
+            return folder, found
+        folder = os.path.dirname(folder)
+    return None
+
+
 def choose_checks(root, cwd):
-    """(checks, folder to run them from): the first rule that matches."""
+    """[(name, command, folder to run it from)]: the first rule that matches."""
     own = os.path.join(root, "scripts", "agent", "verify.sh")
     if os.path.isfile(own) and os.access(own, os.X_OK):
-        return [("scripts/agent/verify.sh", "scripts/agent/verify.sh")], root
+        return [("scripts/agent/verify.sh", "scripts/agent/verify.sh", root)]
     checks = folder_checks(root)
-    folder = os.path.realpath(cwd)
+    if checks:
+        return [(name, command, root) for name, command in checks]
     top = os.path.realpath(root)
-    while not checks and folder != top and folder.startswith(top + os.sep):
-        checks = folder_checks(folder)
-        if checks:
-            return checks, folder
-        folder = os.path.dirname(folder)
-    return checks, root
+    hits = [nearest(os.path.dirname(os.path.join(top, f)), top) for f in treestate.changed_files(root)]
+    folders = dict(h for h in hits if h)
+    if not folders:
+        hit = nearest(os.path.realpath(cwd), top)
+        folders = dict([hit]) if hit else {}
+    return [("%s: %s" % (os.path.relpath(d, top), name), command, d)
+            for d in sorted(folders) for name, command in folders[d]]
 
 
 def tail(fh):
@@ -259,9 +274,9 @@ def main(argv):
     cwd = os.getcwd()
     top = treestate.repo_root(cwd)
     root = top or cwd
-    checks, where = choose_checks(root, cwd)
+    checks = choose_checks(root, cwd)
     if args.list:
-        for name, command in checks:
+        for name, command, _ in checks:
             print("%s\t%s" % (name, command))
         return 0 if checks else 3
     if not checks:
@@ -272,12 +287,13 @@ def main(argv):
     tree = treestate.tree_identity(root) if gitdir else None
     print("Each check may take up to %d s. If the tool running this gives up sooner, raise its limit." % args.timeout,
           flush=True)
-    if where != root:
-        print("Checks from subfolder %s." % os.path.relpath(where, os.path.realpath(root)), flush=True)
+    subs = sorted({os.path.relpath(f, os.path.realpath(root)) for _, _, f in checks if f != root})
+    if subs:
+        print("Checks from subfolder%s %s." % ("s" if len(subs) > 1 else "", ", ".join(subs)), flush=True)
     rows = []
-    for i, (name, command) in enumerate(checks, 1):
+    for i, (name, command, folder) in enumerate(checks, 1):
         print("[%d/%d] %s: %s" % (i, len(checks), name, command), flush=True)
-        rows.append((name, command) + run_check(command, where, args.timeout))
+        rows.append((name, command) + run_check(command, folder, args.timeout))
     print_table(rows)
     for name, _, result, _, lines in rows:
         if result != "PASS":
