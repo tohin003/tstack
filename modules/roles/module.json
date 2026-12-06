@@ -1,5 +1,5 @@
 {
-  "description": "The five roles as subagents: builder, builder-fast, builder-light, reviewer, verifier.",
+  "description": "The six roles as subagents: builder, builder-fast, builder-light, reviewer, verifier, coordinator.",
   "prepare": "prepare",
   "test": "test.sh",
   "targets": {

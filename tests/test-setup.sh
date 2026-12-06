@@ -181,7 +181,7 @@ runo apply
 t "second apply exits 0" test "$RC" -eq 0
 t "second apply prints no changes" test "$OUT" = "Everything matches."
 M="$H/.agents/modules"
-for r in builder builder-fast reviewer verifier; do
+for r in builder builder-fast builder-light reviewer verifier coordinator; do
   t "claude role $r (pinned)" islink "$H/.claude/agents/$r.md" "$M/roles/claude-pinned/$r.md"
   t "claude-b role $r (inherit)" islink "$H/.claude-b/agents/$r.md" "$M/roles/claude-inherit/$r.md"
 done

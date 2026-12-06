@@ -5,13 +5,17 @@
 Everything above is the working agreement and applies as written. This section only says how
 Claude Code carries it out.
 
-- **Delegation.** You are the advisor; workers write the code. The five roles are subagents in this
-  profile's `agents/` folder: `builder` (Opus, high), `builder-fast` (Sonnet, medium),
-  `builder-light` (Haiku, low), `reviewer` (Opus, high, read-only) and `verifier` (Sonnet, medium,
-  read-only). A project's own agent of the same name replaces them there. Start them with the Agent
-  tool, passing the `effort`, and the `model` where it names one, that the worker sheet
-  (`~/.agents/modules/advisor/`, loaded with this file while that module is on) gives for the
-  slice. A Claude worker always goes through the Agent tool. Use the harness's own delegation tool
+- **Delegation.** The session the user talks to is the advisor; workers write the code. If you
+  were started as a subagent, your role's file says what you do, and only a `coordinator` starts
+  workers. The six roles are subagents in this
+  profile's `agents/` folder: `builder`, `builder-fast`, `builder-light`, `reviewer` (read-only),
+  `verifier` (read-only) and `coordinator` (leads workers of its own for one large part). A
+  project's own agent of the same name replaces them there. Start them with the Agent tool, passing
+  the `effort`, and the `model` where it names one, that the worker sheet
+  (`~/.agents/modules/advisor/`, loaded with this file while that module is on) gives: the model
+  for the kind of work, the effort for how hard this slice is. The level in a role's own file is
+  only what runs when a call names none. A Claude worker always goes through the Agent tool. Use
+  the harness's own delegation tool
   (T3 Code's `delegate_task`) for a worker on another provider's model, with the same effort: a
   `delegate_task` child on Claude is itself gated as an advisor. End every brief by saying that
   the agent's last message is what you receive, and that if a hook makes it write again it repeats

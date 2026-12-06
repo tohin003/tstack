@@ -1,7 +1,7 @@
 # tstack: the shared agent setup
 
 tstack is the name for everything in `~/.agents`: one working agreement, an advisor session with
-five worker and review roles, a command guard, a verify runner with a stop gate, a lessons log,
+six worker and review roles, a command guard, a verify runner with a stop gate, a lessons log,
 pstack and Truthstone, shared by every coding-agent profile on this machine. "Change X in tstack" means: edit the module that holds X, as
 this file describes, then run `~/.agents/setup check`. It is built from modules. Each module is one folder under `modules/`; remove the folder or switch it off and
 everything it added to your profiles goes with it.
@@ -23,8 +23,8 @@ A project's own setup, where there is one, always wins over this one.
 | Module | What it adds |
 |---|---|
 | `agreement` | `AGENTS.md`, the working agreement, and `CLAUDE.md`, which says how Claude Code carries it out. Loaded by every tool. |
-| `roles` | `builder`, `builder-fast`, `builder-light`, `reviewer`, `verifier` as subagents for Claude Code (Codex gets all but `builder-fast` and `builder-light`). |
-| `advisor` | The session the user talks to is the advisor; workers write the code. A worker sheet (model and effort per kind of slice) loaded into Claude's `CLAUDE.md`, and a gate that refuses the advisor's own code edits past a few lines in one file. Off for one session with `AGENTS_ADVISOR=off`, for one project with a `.agents/advisor-off` file; a project with its own guard (`scripts/agent/guard-bash.py`) is skipped. |
+| `roles` | `builder`, `builder-fast`, `builder-light`, `reviewer`, `verifier` and `coordinator` as subagents for Claude Code (Codex gets `builder`, `reviewer` and `verifier`). The model and effort in a role's file are only what runs when a call names none. |
+| `advisor` | The session the user talks to is the advisor; workers write the code. A worker sheet (the model by the kind of work, the effort from `low` to `max` by how hard the slice is, and the rules for a tree of workers) loaded into Claude's `CLAUDE.md`, and a gate that refuses the advisor's own code edits past a few lines in one file. Off for one session with `AGENTS_ADVISOR=off`, for one project with a `.agents/advisor-off` file; a project with its own guard (`scripts/agent/guard-bash.py`) is skipped. |
 | `guard` | A hook that refuses, or asks you about, shell commands the agreement forbids, and refuses printing or reading a secret file (`.env`, key files, `.netrc`). Its rules are data in `rules.json`; a project adds its own in `.agents/guard.json`. |
 | `verify` | `modules/verify/verify` runs a project's checks and records the result for the exact tree. The stop gate reads that record. A project lists its checks in `.agents/checks`; without that file `verify` finds them for Node, Python, Rust, Go, Swift, Gradle, Maven, .NET, Dart and Flutter, Ruby, PHP, Elixir and Makefiles, at the root, or else in the subfolders your changes are in. |
 | `lessons` | `LESSONS.md`, a session-start reminder when lessons wait, and the `agent-retro` skill. |
@@ -41,7 +41,7 @@ the older path. `~/.agents/AGENTS.md` is a link to the agreement, for tools that
 
 | Tool | `kind` in `profiles.json` | Agreement | Guard, stop gate, session notes | Roles | The two skills |
 |---|---|---|---|---|---|
-| Claude Code | `claude` | yes | yes, plus the advisor gate | five | yes |
+| Claude Code | `claude` | yes | yes, plus the advisor gate | six | yes |
 | Codex | `codex` | yes | yes | three | yes |
 | Gemini CLI | `gemini` | yes | yes | no | yes |
 | Antigravity | `antigravity` | yes | yes, in its CLI | no | its CLI reads Gemini's |
@@ -223,6 +223,18 @@ retired plugin is switched off all the same, so run `setup install-plugins` agai
 - Gemini CLI's "ask the human" answer is in its code but not in its hook documentation, so a
   Gemini update could turn the guard's asks there into plain allows. Its refusals are documented.
 - Truthstone acts only inside a git repository, and only in Claude Code and Codex.
+- A worker can start workers of its own only in Claude Code, and tstack uses one layer of that:
+  the session may start a `coordinator`, and none of tstack's other roles can start anyone
+  (`disallowedTools: Agent` in their files, checked by the roles test). That lock covers tstack's
+  own roles only. A coordinator, pstack's `poteto-agent` and `general-purpose` keep the Agent
+  tool, so for them "no deeper than session, lead, workers" is a rule in the worker sheet. To
+  make it a lock, set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` to `2` under `env` in a profile's
+  `settings.json`; tstack does not set it. Every agent pays for its whole starting context again,
+  about 49,000 tokens on this machine in December 2026, and each layer loses detail, so the
+  worker sheet keeps the shape flat unless one large part needs a coordinator.
+- Nothing checks the effort or the model a lead picks for a worker, or counts its retries. The
+  worker sheet's tables and its stop after two failed retries are instructions, and Claude Code
+  quietly lowers a level the model or an organization cap does not allow.
 - The original pstack was written for Cursor. In Claude Code all its skills but `setup-pstack` load
   from a slash command or by path, not through the Skill tool, and a step that needs a Cursor-only
   feature (`/deslop`, `control-ui`, Bugbot, Automations) is skipped with a line in the reply. The

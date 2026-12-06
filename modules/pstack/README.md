@@ -74,7 +74,7 @@ word may be off. "Where" names the part of tstack that carries the practice.
 | Scripts for the mechanical part | "I try to extract out the deterministic parts and turn that into code and just leave only the parts that actually require judgment to the agent." [S4] | the lead's sheet, the builder role |
 | Models check each other | "Opus for the frontend, Codex for systems", and "multi-model adversarial review" [S1] | her `interrogate` and `arena` panels, the lead's sheet |
 | Small changes | "I do encourage my agents to split up their work into multiple PRs." [S3] | the lead's sheet |
-| A coordinator that only delegates | "coordinator agents are really good at sort of delegating and not doing work of their own" [S4] | the advisor and its gate |
+| A coordinator that only delegates | "coordinator agents are really good at sort of delegating and not doing work of their own" [S4] | the advisor and its gate, the `coordinator` role |
 | Code before plans | "personally, i don't believe in planning. the best spec is code." [R] | step 2, her prototype playbook |
 | No useless tests | "one of my pet peeves of agents is like all of the useless tests that they write." [S4] | the builder roles |
 | How to brief | "Give the agent a goal and a way to check it, in your own words" [R, guide] | step 3, the lead's sheet |
@@ -88,7 +88,12 @@ copy her blindly and to make their own version [S3].
 ## Where tstack differs, on purpose
 
 - **Cost.** She runs Opus at `xhigh` for code, prose and judgment. tstack gives each slice to the
-  cheapest worker that can do it well.
+  cheapest worker that can do it well, and sets the effort by how hard the slice is, from `low` up.
+- **The top level.** Her rule stops every role at `xhigh`. tstack allows `max` after `xhigh` failed
+  its check, or when a wrong answer is costly and no cheap check would catch it.
+- **A tree of workers.** Her coordinator delegates and does no work of its own [S4]. tstack's
+  `coordinator` role does the same for one large part, but the flat shape stays the default,
+  because every agent pays for its whole starting context again and each layer loses detail.
 - **Reading diffs.** She samples agents' work and reads verification artifacts ("sampling instead
   of blocking" [S4]). In tstack the lead reads every diff.
 - **Evals for skills.** She tests a skill like a unit test for an agent [S3]. tstack's own two

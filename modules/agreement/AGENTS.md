@@ -90,17 +90,18 @@ for any task that is not small. It picks the playbook (bug fix, feature, investi
 
 ## Roles and models
 
-| Role | Model and effort | Use it for |
+| Role | Model | Use it for |
 |---|---|---|
-| `builder` | strongest everyday model, high | work that crosses modules or carries risk: data and migrations, auth, payments, concurrency, public interfaces |
-| `builder-fast` | fast model, medium | well-specified work inside one area: a component, tests, docs |
-| `builder-light` | small model, low | mechanical, fully specified edits: renames, exact changes, lint fixes, fixtures |
-| `reviewer` | strongest everyday model, high, read-only | every non-trivial diff, in a fresh context, before it is reported as done |
-| `verifier` | fast model, medium, read-only | running the checks and bringing back evidence when the lead's context should stay clean |
+| `builder` | strongest everyday model | work that crosses modules or carries risk: data and migrations, auth, payments, concurrency, public interfaces |
+| `builder-fast` | fast model | well-specified work inside one area: a component, tests, docs |
+| `builder-light` | small model | mechanical, fully specified edits: renames, exact changes, lint fixes, fixtures |
+| `reviewer` | strongest everyday model, read-only | every non-trivial diff, in a fresh context, before it is reported as done |
+| `verifier` | fast model, read-only | running the checks and bringing back evidence when the lead's context should stay clean |
+| `coordinator` | strongest everyday model | one large part whose slices must fit together, where a worker can start workers: it leads its own and reports up |
 
 - Where the tool has worker subagents, the lead gives each slice to the cheapest worker that can do
-  it well and writes only a few lines itself. Two workers never edit the same file.
-- The lead reads the diff itself before accepting it. A worker's "done" is a claim, not a result.
+  it well, at the effort the slice's difficulty calls for, and writes only a few lines itself.
+- Each parent reads its children's diffs: a "done" is a claim. Two agents never edit the same file.
 - Codex: `builder`, `reviewer` and `verifier` in `$CODEX_HOME/agents/`, on the session's own model.
   A tool without subagents: play the roles in turn; for review, ask the user to open a fresh
   session on the diff, and if they do not, review it yourself and say it was not independent.
@@ -116,5 +117,4 @@ for any task that is not small. It picks the playbook (bug fix, feature, investi
   holds five or more. Each lesson goes to the narrowest place that would have prevented it: a guard
   rule or a check first, then a skill, then a guide, and this file last.
 - **A project worked on often gets its own layer, when the user agrees.** The `agent-project-setup`
-  skill writes it: the project's rules and area guides, its checks in `.agents/checks`, its guard
-  rules in `.agents/guard.json`.
+  skill writes it: its rules and area guides, `.agents/checks` and `.agents/guard.json`.
