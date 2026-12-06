@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # ~/.agents/modules/verify/test.sh: self-test for verify, treestate.py, stop-gate.py and session-note.sh.
+# The stop gate and the note also speak Gemini CLI's and the Antigravity CLI's formats (--gemini, --agy).
 #
 # Builds throwaway repositories under a temporary folder and runs the scripts against them with fake
 # commands (true, false, sleep, sh -c); it never runs a real package manager and touches nothing
@@ -136,7 +137,48 @@ gate_suite() { # gate_suite <python> <tag>
   gate block "edit after a failing run" "{\"cwd\":\"$vg\"}"
 }
 
+# The same gate in the other agents' formats. dgate <flag> <want> <label> <json>: want is "allow"
+# (no output) or "<decision word> <sorted keys of the answer>".
+dgate() {
+  local out got
+  out=$(printf '%s' "$4" | "$py" "$here/stop-gate.py" $1 2>/dev/null)
+  got=$(printf '%s' "$out" | python3 -c 'import json,sys; t=sys.stdin.read(); d=json.loads(t) if t.strip() else None; print("allow" if d is None else d["decision"] + " " + ",".join(sorted(d)))')
+  last_out=$out
+  expect "stop gate ($tag $1) $3" "$2" "$got"
+}
+
+dialect_gate_suite() { # dialect_gate_suite <python> <tag>
+  py=$1 tag=$2
+  local f key want repo r
+  tool Read '{"file_path":"app.py"}' >"$tmp/$tag-dro.jsonl"   # a Claude transcript with no write: Claude would let this stop
+  for f in --gemini --agy; do
+    key=stop_hook_active want="block decision,reason"
+    [ "$f" = --agy ] && key=continuationActive want="continue decision,reason"
+    repo="$tmp/dg-$tag$f"; mkrepo "$repo"
+    echo "x = 1" >"$repo/app.py"
+    dgate $f allow "$key true allows" "{\"cwd\":\"$repo\",\"$key\":true}"
+    dgate $f allow "clean tree" "{\"cwd\":\"$tmp\"}"
+    dgate $f "$want" "a Claude transcript that shows no write is not read" "{\"cwd\":\"$repo\",\"transcript_path\":\"$tmp/$tag-dro.jsonl\",\"transcriptPath\":\"$tmp/$tag-dro.jsonl\"}"
+    has "stop gate ($tag $f) the reason names the command" "$last_out" "~/.agents/modules/verify/verify"
+    [ -s "$(gitdir_of "$repo")/agent-global/stop-asked" ]
+    expect "stop gate ($tag $f) asked-once file is in agent-global" 0 $?
+    dgate $f allow "asked once for this tree" "{\"cwd\":\"$repo\"}"
+    echo "x = 2" >"$repo/app.py"
+    dgate $f "$want" "a new tree asks again" "{\"cwd\":\"$repo\"}"
+    r="$tmp/dg-$tag$f-k"; mkrepo "$r"; echo "x = 1" >"$r/app.py"
+    dgate $f "$want" "the other tool's active key does not allow" "{\"cwd\":\"$r\",\"$([ "$f" = --agy ] && echo stop_hook_active || echo continuationActive)\":true}"
+  done
+  # no flag, --codex and an unknown flag keep Claude's format and still read its transcript
+  for f in "" --codex --nonsense; do
+    r="$tmp/dg-$tag-c$f"; mkrepo "$r"; echo "x = 1" >"$r/app.py"
+    dgate "$f" allow "no write in a Claude transcript allows" "{\"cwd\":\"$r\",\"transcript_path\":\"$tmp/$tag-dro.jsonl\"}"
+    dgate "$f" "block decision,reason" "no transcript asks in Claude's format" "{\"cwd\":\"$r\"}"
+    dgate "$f" allow "stop_hook_active allows" "{\"cwd\":\"$r\",\"stop_hook_active\":true}"
+  done
+}
+
 gate_suite python3 py
+dialect_gate_suite python3 py
 
 # ---- verify: running ------------------------------------------------------------------------------
 
@@ -421,6 +463,7 @@ listin "$tmp/nothing/a/b" >/dev/null; expect "subfolder: nothing found stays exi
 
 if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != /usr/bin/python3 ]; then
   gate_suite /usr/bin/python3 sys
+  dialect_gate_suite /usr/bin/python3 sys
   expect "system python: --list" "$(tab 'true\ttrue')" "$(cd "$tmp/norepo" && /usr/bin/python3 "$V" --list)"
   out=$(cd "$r" && printf 'true\n' >.agents/checks && /usr/bin/python3 "$V"); rc=$?
   expect "system python: verify runs" 0 $rc
@@ -444,6 +487,34 @@ expect "note: works through a symlink" "$want" "$(cd "$nr" && sh "$tmp/linked-no
 (cd "$nr" && sh "$NOTE" </dev/null >/dev/null 2>&1); expect "note: exits 0" 0 $?
 expect "note: nothing when the project has no checks" "" "$(note "$e")"
 expect "note: nothing outside a repository" "" "$(note "$tmp")"
+mkrepo "$nr-own"; mkdir -p "$nr-own/.agents" "$nr-own/scripts/agent"; printf 'true\n' >"$nr-own/.agents/checks"; : >"$nr-own/scripts/agent/session-context.sh"
+
+# The note in the other agents' formats: --gemini and --agy wrap the same line in that tool's JSON;
+# --codex and an unknown flag leave it plain.
+dnote() { (cd "$1" && sh "$NOTE" $2 <<<'{"hook":"SessionStart"}' 2>&1); }
+unwrap() { # unwrap <flag>: the line inside the JSON on stdin, after checking the exact keys
+  python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+if sys.argv[1] == "--gemini":
+    assert list(d) == ["hookSpecificOutput"] and list(d["hookSpecificOutput"]) == ["additionalContext"], d
+    print(d["hookSpecificOutput"]["additionalContext"])
+else:
+    assert list(d) == ["injectSteps"] and len(d["injectSteps"]) == 1, d
+    assert list(d["injectSteps"][0]) == ["systemMessage"] and list(d["injectSteps"][0]["systemMessage"]) == ["systemMessage"], d
+    print(d["injectSteps"][0]["systemMessage"]["systemMessage"])' "$1"
+}
+for f in --gemini --agy; do
+  expect "note $f: the line inside the tool's JSON" "$want" "$(dnote "$nr" $f | unwrap $f)"
+  expect "note $f: one line of output" 1 "$(dnote "$nr" $f | wc -l | tr -d ' ')"
+  expect "note $f: nothing when the project has no checks" "" "$(dnote "$e" $f)"
+  expect "note $f: nothing outside a repository" "" "$(dnote "$tmp" $f)"
+  expect "note $f: nothing when the project has its own session script" "" "$(dnote "$nr-own" $f)"
+  (cd "$nr" && sh "$NOTE" $f </dev/null >/dev/null 2>&1); expect "note $f: exits 0" 0 $?
+done
+expect "note --codex: plain line" "$want" "$(dnote "$nr" --codex)"
+expect "note: an unknown flag leaves the line plain" "$want" "$(dnote "$nr" --nonsense)"
+expect "note --gemini --nonsense: still JSON" "$want" "$(dnote "$nr" "--nonsense --gemini" | unwrap --gemini)"
 mkdir -p "$nr/scripts/agent"
 : >"$nr/scripts/agent/session-context.sh"
 expect "note: nothing when the project has its own session script" "" "$(note "$nr")"

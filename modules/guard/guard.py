@@ -1,16 +1,28 @@
 #!/usr/bin/env python3
 """~/.agents/modules/guard/guard.py: refuses, or asks the human about, shell commands the agreement forbids.
 
-PreToolUse hook for the shell tool, in Claude Code (settings.json) and in Codex (hooks.json, with
---codex). Both send JSON on stdin with {"tool_input": {"command": "..."}, "cwd": "..."}; the
-command may be a list of words. Claude Code's Read tool ({"tool_name": "Read", "tool_input":
-{"file_path": "..."}}) is checked too, for secret files only; any other tool without a command is
-allowed. Exit 0 with no output allows the command. A refusal prints the
-reason on stderr and exits 2; both tools then block the call and show the reason to the model. An
-ask prints one JSON object on stdout ({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-"permissionDecision": "ask", ...}}) and exits 0; the tool then asks the human. Codex cannot ask, so
-with --codex an ask becomes a refusal that tells the agent to stop and ask the user. A refusal on
-any command of the line wins over an ask on another.
+Hook for the command and file-read tools of four coding agents; the DIALECTS table in this file says,
+for each, where the command and the path sit in the JSON on stdin and how a refusal and an ask are
+printed. The agent is chosen by one flag, and an unknown flag is ignored:
+  (none) Claude Code, PreToolUse. {"tool_name": "Bash", "tool_input": {"command": "..."}, "cwd": "..."};
+         the command may be a list of words. The Read tool ({"tool_name": "Read", "tool_input":
+         {"file_path": "..."}}) is checked too, for secret files only; any other tool without a command is
+         allowed. Allow: exit 0, no output. Refuse: the reason on stderr, exit 2. Ask: one JSON object on
+         stdout ({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision":
+         "ask", ...}}), exit 0.
+  --codex  Codex, PreToolUse: the same input and refusal. Codex cannot ask, so an ask becomes a
+         refusal that tells the agent to stop and ask the user.
+  --gemini Gemini CLI, BeforeTool. {"tool_name": "run_shell_command", "tool_input": {"command": "...",
+         "dir_path": "..."}, "cwd": "..."}; a dir_path is the folder the command is checked in.
+         "read_file" ({"file_path": "..."}) is the file read. Refuse: stderr and exit 2. Ask: exit 0
+         and {"decision": "ask", "systemMessage": "..."} (the CLI's source handles "ask"; its docs do not list it).
+  --agy    Antigravity CLI, PreToolUse. {"toolCall": {"name": "run_command", "args": {"CommandLine":
+         "..."}}, "cwd": "..."}; "read_file" (args.Path) and "view_file" (args.AbsolutePath) read a
+         file. Always exit 0 with JSON on stdout: refuse {"decision": "deny", "reason": "..."}, ask
+         {"decision": "force_ask", "reason": "..."} (force_ask, since "ask" can be answered from
+         the tool's "always allow" cache). Allow: no output.
+A tool name the table does not know is allowed. A refusal on any command of the line wins over an
+ask on another.
 
 Built in (always on, not data): a force-push or a deletion aimed at a shared branch, skipping git
 hooks (--no-verify, commit -n, HUSKY=0 git ..., core.hooksPath), and rm -rf of the home folder, its
@@ -438,20 +450,94 @@ def has_project_guard(start):
     return False
 
 
+# ---- the tools' hook formats: one row per dialect ----
+# "tool": where the tool's name is in the input. "tools": for each tool name, what it is (SHELL or
+# READ), the key paths where its command or file is (the first that exists wins), and the key path of
+# the folder the command runs in (or None). A "*" row covers every other tool name; with none, a
+# tool the table does not know is allowed. "refuse" and "ask" turn a message into (stdout, stderr,
+# exit code): the tool's own way to block a call and to ask the human.
+SHELL, READ = "shell", "read"
+CLAUDE_TOOLS = {"Read": (READ, (("tool_input", "file_path"),), None),
+                "*": (SHELL, (("tool_input", "command"), ("command",)), None)}
+
+
+def to_stderr(msg):
+    return "", msg + "\n", 2
+
+
+def to_stdout(obj):
+    return json.dumps(obj) + "\n", "", 0
+
+
+def human_reason(what):
+    return "The working agreement (rule 3 in %s) asks the human before this runs: %s." % (AGREEMENT, what)
+
+
+def codex_ask(what):  # Codex cannot ask: the ask becomes a refusal
+    return to_stderr("Refused by the working agreement (rule 3 in %s): %s needs the user's approval and this tool "
+                     "cannot ask. Stop and ask the user to run the command or to confirm it. Do not look for "
+                     "another way to run it." % (AGREEMENT, what))
+
+
+DIALECTS = {
+    "--claude": {
+        "tool": ("tool_name",), "tools": CLAUDE_TOOLS, "refuse": to_stderr,
+        "ask": lambda what: to_stdout({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                                                              "permissionDecisionReason": human_reason(what)}})},
+    "--codex": {"tool": ("tool_name",), "tools": CLAUDE_TOOLS, "refuse": to_stderr, "ask": codex_ask},
+    "--gemini": {
+        "tool": ("tool_name",), "refuse": to_stderr,
+        "tools": {"run_shell_command": (SHELL, (("tool_input", "command"),), ("tool_input", "dir_path")),
+                  "read_file": (READ, (("tool_input", "file_path"),), None)},
+        "ask": lambda what: to_stdout({"decision": "ask", "systemMessage": human_reason(what)})},
+    "--agy": {
+        "tool": ("toolCall", "name"),
+        "tools": {"run_command": (SHELL, (("toolCall", "args", "CommandLine"),), None),
+                  "read_file": (READ, (("toolCall", "args", "Path"), ("toolCall", "args", "AbsolutePath")), None),
+                  "view_file": (READ, (("toolCall", "args", "AbsolutePath"), ("toolCall", "args", "Path")), None)},
+        "refuse": lambda msg: to_stdout({"decision": "deny", "reason": msg}),
+        "ask": lambda what: to_stdout({"decision": "force_ask", "reason": human_reason(what)})},
+}
+
+
+def at(data, *paths):
+    """The value at the first of these key paths that exists in data, else None."""
+    for path in paths:
+        cur = data
+        for key in path:
+            if not isinstance(cur, dict) or key not in cur:
+                break
+            cur = cur[key]
+        else:
+            return cur
+    return None
+
+
+def emit(result):
+    out, err, rc = result
+    sys.stdout.write(out)
+    sys.stderr.write(err)
+    return rc
+
+
 def main():
     data = json.load(sys.stdin)
     if not isinstance(data, dict):
         return 0
-    tool_input = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
-    command = tool_input.get("command", data.get("command"))
-    if isinstance(command, list):
-        command = shlex.join(str(c) for c in command)
-    read = tool_input.get("file_path") if data.get("tool_name") == "Read" else None
-    read = read if isinstance(read, str) and read else None
-    if not read and (not isinstance(command, str) or not command.strip()):
+    dialect = DIALECTS[next((a for a in sys.argv[1:] if a in DIALECTS), "--claude")]
+    name = at(data, dialect["tool"])
+    tools = dialect["tools"]
+    kind, paths, folder = (tools.get(name) if isinstance(name, str) else None) or tools.get("*") or (None, (), None)
+    target = at(data, *paths)
+    if isinstance(target, list):
+        target = shlex.join(str(c) for c in target)
+    if not isinstance(target, str) or not target.strip():
         return 0
-    cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else os.getcwd()
-    if has_project_guard(os.environ.get("CLAUDE_PROJECT_DIR") or cwd) or has_project_guard(cwd):
+    base = data.get("cwd") if isinstance(data.get("cwd"), str) else os.getcwd()
+    cwd = base
+    if folder and isinstance(at(data, folder), str) and at(data, folder):
+        cwd = expand(at(data, folder), base)
+    if any(has_project_guard(p) for p in (os.environ.get("CLAUDE_PROJECT_DIR") or base, base, cwd)):
         return 0
     try:
         ctx = load_rules(cwd)
@@ -459,25 +545,15 @@ def main():
         ctx = Rules()
         ctx.shared = set(DEFAULT_SHARED)
     try:
-        if read:
-            check_secret_file(read, cwd, ctx, "reading")
+        if kind == READ:
+            check_secret_file(target, cwd, ctx, "reading")
         else:
-            check_line(command, cwd, ctx)
+            check_line(target, cwd, ctx)
     except Refuse as r:
-        sys.stderr.write("Refused by the working agreement (rule %s in %s): %s.%s\n" % (r.rule, AGREEMENT, r, TAIL))
-        return 2
+        return emit(dialect["refuse"]("Refused by the working agreement (rule %s in %s): %s.%s" % (r.rule, AGREEMENT, r, TAIL)))
     if not ctx.asks:
         return 0
-    what = "; ".join(ctx.asks)
-    if "--codex" in sys.argv[1:]:
-        sys.stderr.write("Refused by the working agreement (rule 3 in %s): %s needs the user's approval and this tool "
-                         "cannot ask. Stop and ask the user to run the command or to confirm it. Do not look for "
-                         "another way to run it.\n" % (AGREEMENT, what))
-        return 2
-    reason = "The working agreement (rule 3 in %s) asks the human before this runs: %s." % (AGREEMENT, what)
-    sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
-                                                        "permissionDecisionReason": reason}}) + "\n")
-    return 0
+    return emit(dialect["ask"]("; ".join(ctx.asks)))
 
 
 if __name__ == "__main__":

@@ -36,9 +36,9 @@ To switch the module off, run `~/.agents/setup disable verify`.
 
 import argparse
 import datetime
+import glob
 import json
 import os
-import glob
 import re
 import shutil
 import signal
