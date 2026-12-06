@@ -11,6 +11,8 @@ that project's own lessons file instead. One line per lesson:
 - 2026-12-06 · tstack hooks · I wrote the Antigravity guard matcher without its real file-read tool (`view_file`), so a secret file could be read there unchecked until a reviewer found it → take each tool's hook tool names and arguments from its own documentation or binary, and pin them in a test.
 - 2026-12-06 · tstack hooks · the session note asked git about the folder the hook ran in, which in Antigravity is its config folder, so it never named the project's checks → a hook takes the project folder from `cwd` in its stdin JSON, never from where it runs.
 - 2026-12-06 · tstack tests · `setup check` runs each module test with `sh`, and one test used `<<<` and `$'\n'`, which stop under dash, the `sh` of most Linux machines → a test that `setup` or `.agents/checks` runs with `sh` must also pass under `dash`.
+- 2026-12-07 · tstack guard · a word from the command was handed to `glob` as a pattern with no try/except, and on Python 3.9 a bad bracket range crashed the guard, which then allowed the whole line, a force-push included → wrap any library call that compiles a pattern taken from the command, and test it under `/usr/bin/python3`.
+- 2026-12-07 · tstack verify · choosing the checks did work for every changed file, so 50,000 untracked files took a minute and the session-start hook timed out → collapse to distinct folders before walking the tree, and time any hook path that grows with the number of files.
 
 ## Promoted
 
