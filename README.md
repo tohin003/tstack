@@ -33,6 +33,7 @@ A project's own setup, where there is one, always wins over this one.
 | `truthstone` | The Truthstone plugin (AgentGuard under its current name). Switched off in this repository: `setup enable truthstone` turns it on. |
 | `lean` | Keeps plugins that are rarely used switched off in every account: Vercel, modern-web-guidance, swift-lsp. Turn one on where it is needed, in that project's `.claude/settings.local.json`: `{"enabledPlugins": {"vercel@claude-plugins-official": true}}`. |
 | `code-graph` | Refreshes a project's code-review-graph after each edit. |
+| `skill-guide` | The `skill-guide` skill: what every installed skill does, when it helps and what it costs. A session-start note names the moments where a skill that waits for the user would help, and one line with each message keeps it in mind; the agent offers it, or chooses by itself in a run the user told it to finish alone, after `modules/skill-guide/skill-guide usage` says enough of the limit is left. The list is read from disk, so new skills are in it at once; the plain-words rows are in `modules/skill-guide/skills/skill-guide/guide.md`. |
 | `project-setup` | The `agent-project-setup` skill, which gives a project its own layer. The user starts it. |
 
 Folders in `skills/` were installed by other tools and are not part of this setup.
@@ -41,7 +42,7 @@ the older path. `~/.agents/AGENTS.md` is a link to the agreement, for tools that
 
 ## Which tool gets what
 
-| Tool | `kind` in `profiles.json` | Agreement | Guard, stop gate, session notes | Roles | The three skills |
+| Tool | `kind` in `profiles.json` | Agreement | Guard, stop gate, session notes | Roles | The four skills |
 |---|---|---|---|---|---|
 | Claude Code | `claude` | yes | yes, plus the advisor gate | six | yes |
 | Codex | `codex` | yes | yes | three | yes |

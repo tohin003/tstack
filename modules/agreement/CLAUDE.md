@@ -16,7 +16,9 @@ Claude Code carries it out.
   hook makes it write again it repeats the whole report.
 - **pstack** is a plugin here: Lauren Tan's own Claude Code build from `cursor/plugins`. Six of its
   skills load by themselves through the Skill tool; the list is
-  `~/.agents/modules/pstack/model-started.txt`. The others wait for the user's `/pstack:<name>`.
+  `~/.agents/modules/pstack/model-started.txt`. The others wait for the user's
+  `/pstack:<name>`, except in a run you were told to finish alone: there `skill-guide` says when you
+  may choose one yourself.
   When the user asks for one by name, read it from the folder the session-start note gives. Inside
   `/pstack:poteto-mode` each `pstack:poteto-agent` gets the path of `poteto-mode/SKILL.md`. Its role
   models come from this account's sheet in `~/.agents/modules/pstack/`: change them there, never

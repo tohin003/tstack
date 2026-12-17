@@ -232,7 +232,7 @@ t "clean codex has no override" test ! -e "$H/.codex-clean/AGENTS.override.md"
 t "codex hooks.json links to .generated/codex" islink "$H/.codex/hooks.json" "$H/.agents/.generated/codex/hooks.json"
 t "clean codex hooks.json links to .generated/codex-clean" islink "$H/.codex-clean/hooks.json" "$H/.agents/.generated/codex-clean/hooks.json"
 t "codex guard group (matcher, args, status)" jsel "$H/.agents/.generated/codex/hooks.json" '{"matcher": "^Bash$", "hooks": [{"type": "command", "command": E["GUARD_CODEX_CMD"], "timeout": 10, "statusMessage": "Checking the command against the working agreement"}]} in d["hooks"]["PreToolUse"]'
-t "codex generated file has an event per hook event and a SessionStart hook per module" jsel "$H/.agents/.generated/codex/hooks.json" "sorted(d[\"hooks\"]) == [\"PreToolUse\", \"SessionStart\", \"Stop\"] and len(d[\"hooks\"][\"SessionStart\"]) == $(hookmods codex SessionStart | wc -l | tr -d ' ')"
+t "codex generated file has an event per hook event and a SessionStart hook per module" jsel "$H/.agents/.generated/codex/hooks.json" "sorted(d[\"hooks\"]) == [\"PreToolUse\", \"SessionStart\", \"Stop\", \"UserPromptSubmit\"] and len(d[\"hooks\"][\"SessionStart\"]) == $(hookmods codex SessionStart | wc -l | tr -d ' ')"
 t "codex config.toml: only the enabled lines change" cmp -s "$H/.codex/config.toml" <(sed 's/enabled = false/enabled = true/' "$WORK/config.toml.orig")
 t "antigravity AGENTS.md" islink "$H/.gemini/config/AGENTS.md" "$M/agreement/AGENTS.md"
 t "kiro working-agreement.md" islink "$H/.kiro/steering/working-agreement.md" "$M/agreement/AGENTS.md"

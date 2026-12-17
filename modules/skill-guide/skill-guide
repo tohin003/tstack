@@ -1,0 +1,373 @@
+#!/bin/sh
+"exec" "python3" "$0" "$@"
+"""modules/skill-guide/skill-guide: what skills this account has, and how much usage is left.
+
+  skill-guide list [--ask] [name]   one line per skill: name | ask or auto | price | what | when
+  skill-guide usage                 limits and a last line: enough, low or unknown (exit 0 only for enough)
+  skill-guide hook [--codex]        the session-start note (plain text, always exit 0)
+  skill-guide remind                one line for each user message (a UserPromptSubmit hook)
+Add --codex to any command for the Codex account. Reads files only; never prints an account id.
+"""
+import glob
+import json
+import os
+import re
+import sys
+import time
+
+HOME = os.environ.get("HOME") or os.path.expanduser("~")
+HERE = os.path.dirname(os.path.realpath(__file__))
+GUIDE = os.path.join(HERE, "skills", "skill-guide", "guide.md")
+SKILLS_MD = os.path.join(HERE, "..", "pstack", "SKILLS.md")
+MIN_SESSION_LEFT = 30  # percent of the session that must be left for "enough"
+MIN_WEEK_LEFT = 25  # percent of every weekly limit that must be left
+MAX_AGE_MIN = 60  # a record older than this is "unknown"
+CODEX = "--codex" in sys.argv
+ALONE = re.compile(  # a message that hands over the work: nobody will be there to answer an offer
+    r"^\s*/(goal|loop)\b|\bgoal\s*[:=]|\b(don.?t|do not|never)\s+stop\b|\bfinish\b.{0,30}\b(alone|by yourself|on your own)\b"
+    r"|\b(keep going|keep working|continue|go on|work)\b.{0,40}\buntil\b|\bi.?( a)?m (leaving|away|off|sleeping|going to (sleep|bed))\b"
+    r"|\bwhile i.?( a)?m (away|gone|out|asleep|sleeping)\b|\bi.?( wi)?ll be (away|gone|out|offline|asleep)\b|\b(overnight|unattended)\b",
+    re.I | re.M)
+
+
+def jload(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def expand(p):
+    return os.path.abspath(HOME + p[1:] if p.startswith("~") else p)
+
+
+def claude_dir():
+    return expand(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
+
+
+def codex_dir():
+    return expand(os.environ.get("CODEX_HOME") or "~/.codex")
+
+
+def frontmatter(path):
+    """key -> value of the top-level frontmatter keys; folded and literal blocks joined by spaces."""
+    m = re.match(r"---\r?\n(.*?)\r?\n---", text(path), re.S)
+    out, key = {}, None
+    for line in (m.group(1).splitlines() if m else []):
+        k = re.match(r"([A-Za-z][\w-]*):\s*(.*)$", line)
+        if k and not line[0].isspace():
+            key, v = k.group(1), k.group(2).strip()
+            out[key] = "" if v in (">", "|", ">-", "|-", ">+", "|+") else v.strip("\"'")
+        elif key and line.strip():
+            out[key] = (out[key] + " " + line.strip()).strip()
+    return out
+
+
+def add(found, name, path, plugin=None, project=False):
+    if os.path.isfile(path) and name not in found:
+        found[name] = {"path": path, "plugin": plugin, "project": project}
+
+
+def scan(found, base, plugin=None, project=False, skip=()):
+    for p in sorted(glob.glob(os.path.join(base, "*", "SKILL.md"))):
+        n = os.path.basename(os.path.dirname(p))
+        if n not in skip and not n.startswith("."):
+            add(found, n, p, plugin, project)
+
+
+def project_dirs():
+    d = os.getcwd()
+    while True:
+        yield d
+        if os.path.exists(os.path.join(d, ".git")) or os.path.dirname(d) in (d, HOME):
+            return
+        d = os.path.dirname(d)
+
+
+def find_claude():
+    prof = claude_dir()
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    acct = jload(os.path.join(expand(cfg), ".claude.json") if cfg else os.path.join(HOME, ".claude.json"))
+    uuid = (acct.get("oauthAccount") or {}).get("accountUuid")
+    settings = jload(os.path.join(prof, "settings.json"))
+    enabled = dict(settings.get("enabledPlugins") or {})
+    over = dict(settings.get("skillOverrides") or {})
+    for d in project_dirs():
+        for f in ("settings.json", "settings.local.json"):
+            s = jload(os.path.join(d, ".claude", f))
+            enabled.update(s.get("enabledPlugins") or {})
+            over.update(s.get("skillOverrides") or {})
+    found = {}
+    scan(found, os.path.join(prof, "skills"), skip=("synced",))
+    if uuid:
+        for d in sorted(glob.glob(os.path.join(prof, "skills", "synced", "*_" + str(uuid)))):
+            scan(found, d)
+    inst = (jload(os.path.join(prof, "plugins", "installed_plugins.json")).get("plugins") or {})
+    for pid in sorted(enabled):
+        if enabled[pid] is True:
+            for e in inst.get(pid) or []:
+                if isinstance(e, dict) and e.get("installPath"):
+                    scan(found, os.path.join(e["installPath"], "skills"), pid.split("@")[0])
+                    break
+    for d in project_dirs():
+        scan(found, os.path.join(d, ".claude", "skills"), project=True)
+    for n in list(found):
+        o = over.get(n)
+        if o == "off":
+            del found[n]
+        else:
+            fm = frontmatter(found[n]["path"])
+            found[n]["ask"] = o == "user-invocable-only" or fm.get("disable-model-invocation", "").lower() == "true"
+            found[n]["desc"] = fm.get("description", "")
+    return found
+
+
+def find_codex():
+    home = codex_dir()
+    found = {}
+    scan(found, os.path.join(home, "skills"), skip=(".system",))
+    scan(found, os.path.join(HOME, ".agents", "skills"))
+    for d in project_dirs():
+        scan(found, os.path.join(d, ".agents", "skills"), project=True)
+    cfg = text(os.path.join(home, "config.toml"))
+    for m in re.finditer(r'^\[plugins\."([^"@]+)@([^"]+)"\]\s*\n((?:(?!\[).*\n?)*)', cfg, re.M):
+        if re.search(r"^\s*enabled\s*=\s*true", m.group(3), re.M):
+            vers = [v for v in glob.glob(os.path.join(home, "plugins", "cache", m.group(2), m.group(1), "*")) if os.path.isdir(v)]
+            if vers:
+                scan(found, os.path.join(max(vers, key=os.path.getmtime), "skills"), m.group(1))
+    for n, s in found.items():
+        fm = frontmatter(s["path"])
+        yaml = text(os.path.join(os.path.dirname(s["path"]), "agents", "openai.yaml"))
+        s["ask"] = fm.get("disable-model-invocation", "").lower() == "true" or bool(
+            re.search(r"allow_implicit_invocation:\s*false", yaml))
+        s["desc"] = fm.get("description", "")
+    return found
+
+
+def rows():
+    """name -> (what, when, price) from the guide and the pstack list."""
+    out = {}
+    for path in (GUIDE, SKILLS_MD):
+        for line in text(path).splitlines():
+            if line.startswith("|"):
+                c = [x.strip() for x in line.strip().strip("|").split("|")]
+                m = re.match(r"`([^`]+)`", c[0]) if c else None
+                if m and len(c) >= 4:
+                    out.setdefault(m.group(1), (c[1], c[2], c[3]))
+            else:
+                m = re.match(r"- `([^`]+)`(?: \*\*auto\*\*)?:\s*(.*)", line)
+                if m:
+                    out.setdefault(m.group(1), (m.group(2), "", "1"))
+    return out
+
+
+def first_sentence(desc):
+    s = re.split(r"(?<=[.!?])\s", desc.strip(), maxsplit=1)[0]
+    return s if len(s) <= 160 else s[:157].rstrip() + "..."
+
+
+def info(found):
+    r = rows()
+    for n, s in found.items():
+        if n in r:
+            s["what"], s["when"], s["price"] = r[n]
+        else:
+            s["what"], s["when"], s["price"], s["new"] = first_sentence(s["desc"]), "", "?", True
+    return found
+
+
+def cmd_list(args):
+    found = info(find_codex() if CODEX else find_claude())
+    names = [a for a in args if not a.startswith("--")]
+    if names:
+        names[0] = names[0].split(":")[-1]
+        s = found.get(names[0])
+        if not s:
+            print("no skill named " + names[0])
+            return 1
+        print("name: " + names[0] + (" (NEW)" if s.get("new") else ""))
+        print("starts: " + ("ask" if s["ask"] else "auto"))
+        print("price: " + s["price"])
+        print("what: " + s["what"])
+        print("when: " + s["when"])
+        print("file: " + s["path"])
+        if s["plugin"] and not CODEX:
+            print("command: /%s:%s" % (s["plugin"], names[0]))
+        return 0
+    for n in sorted(found):
+        s = found[n]
+        if "--ask" in args and not s["ask"]:
+            continue
+        print(" | ".join([n + (" NEW" if s.get("new") else ""), "ask" if s["ask"] else "auto", s["price"], s["what"], s["when"]]))
+    return 0
+
+
+def limits_claude():
+    """(list of (label, kind, percent, reset epoch), age in minutes, same-account) or None."""
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    acct = jload(os.path.join(expand(cfg), ".claude.json") if cfg else os.path.join(HOME, ".claude.json"))
+    c = acct.get("cachedUsageUtilization")
+    if not isinstance(c, dict):
+        return None
+    out = []
+    for l in (c.get("utilization") or {}).get("limits") or []:
+        try:
+            k, p = l["kind"], float(l["percent"])
+            t = calendar_ts(l["resets_at"]) if l.get("resets_at") else None
+            name = {"session": "session", "weekly_all": "week"}.get(k) or "week " + str(((l.get("scope") or {}).get("model") or {}).get("display_name") or k)
+            out.append((name, k, p, t))
+        except (KeyError, TypeError, ValueError):
+            continue
+    uuid = (acct.get("oauthAccount") or {}).get("accountUuid")
+    age = (time.time() * 1000 - float(c.get("fetchedAtMs") or 0)) / 60000
+    return out, age, bool(uuid) and c.get("accountUuid") == uuid
+
+
+def calendar_ts(iso):
+    import calendar
+    return calendar.timegm(time.strptime(iso[:19], "%Y-%m-%dT%H:%M:%S"))
+
+
+def limits_codex():
+    files = glob.glob(os.path.join(codex_dir(), "sessions", "**", "*.jsonl"), recursive=True)
+    if not files:
+        return None
+    path = max(files, key=os.path.getmtime)
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 400000))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if '"rate_limits"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+            rl = d["payload"]["rate_limits"]
+            if not rl:
+                continue
+            out = [(n, k, float(rl[w]["used_percent"]), rl[w].get("resets_at"))
+                   for w, n, k in (("primary", "session", "session"), ("secondary", "week", "weekly_all")) if rl.get(w)]
+            age = (time.time() - calendar_ts(d["timestamp"])) / 60
+            return out, age, True
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
+
+
+def cmd_usage():
+    got = limits_codex() if CODEX else limits_claude()
+    if not got or not got[0]:
+        print("unknown: no usage record")
+        return 1
+    out, age, same = got
+    for name, _, p, t in out:
+        print("%s: %d%% used%s" % (name, round(p), time.strftime(", resets %a %H:%M", time.localtime(t)) if t else ""))
+    if not same:
+        print("unknown: the record is from another account")
+    elif age > MAX_AGE_MIN:
+        print("unknown: the record is %d minutes old" % age)
+    elif not any(k == "weekly_all" for _, k, _, _ in out):
+        print("unknown: no weekly limit in the record")
+    else:
+        for name, k, p, _ in out:
+            need, left = (MIN_SESSION_LEFT, 100 - p) if k == "session" else (MIN_WEEK_LEFT, 100 - p)
+            if left < need:
+                print("low: %s has %d%% left, needs %d%%" % (name, round(left), need))
+                return 1
+        print("enough: every limit has room")
+        return 0
+    return 1
+
+
+def cmd_hook():
+    if not sys.stdin.isatty():
+        try:
+            sys.stdin.read()
+        except (OSError, ValueError):
+            pass
+    found = info(find_codex() if CODEX else find_claude())
+    lines, inside = [], False
+    for line in text(GUIDE).splitlines():
+        if line.startswith("## "):
+            inside = line.strip() == "## Moments"
+        elif inside and line.startswith("- ") and "\u2192" in line:
+            head, tail = line[2:].split("\u2192", 1)
+            names = []
+            for n in re.findall(r"`([^`]+)`", tail):
+                if n in found and found[n]["ask"]:
+                    names.append("`%s`%s" % (n, " (3)" if found[n]["price"] == "3" else ""))
+            if names:
+                lines.append("- %s \u2192 %s" % (head.strip(), ", ".join(names)))
+    new = sorted(n for n, s in found.items() if s.get("new") and not s["project"])
+    if not lines and not new:
+        return 0
+    if lines:
+        print("These skills wait for the user, who counts on you to remember them. Compare the work with this "
+              "list before you start and again before your last message. When one of these moments came, offer "
+              "the one skill that fits, by name, as the `skill-guide` skill says; never only advise \"a second "
+              "look\". In a run the user told you to finish alone, load that skill first: there you start "
+              "the one that fits yourself, a (3) only when its usage check says enough. "
+              "A worker (a first message with `Role:`) ignores this.")
+        print("\n".join(lines))
+    if new:
+        more = " (+%d more)" % (len(new) - 5) if len(new) > 5 else ""
+        print("New, without a row in the guide: %s%s." % (", ".join(new[:5]), more))
+    return 0
+
+
+def cmd_remind():
+    """One line with each user message, so a long chat does not forget the list; workers get none."""
+    try:
+        prompt = str(json.loads(sys.stdin.read()).get("prompt") or "")
+    except (ValueError, AttributeError):
+        prompt = ""
+    if re.search(r"^Role: ", prompt[:600], re.M):
+        return 0
+    if ALONE.search(prompt):
+        print("skill-guide: the user told you to finish this alone, so nobody answers an offer. Before the first step "
+              "load the `skill-guide` skill. Pick the skills from the session-start list that fit this work and start "
+              "them yourself at their moment; one marked (3) only after `~/.agents/modules/skill-guide/skill-guide "
+              "usage` says enough, otherwise its cheaper stand-in. Your final report needs a line `Skills:` with each "
+              "one you started or skipped, why, and what the usage check said.")
+    else:
+        print("skill-guide: if this work reaches one of the moments listed at session start, offer that skill by name, "
+              "at the latest in your last message. Told to finish alone: load the `skill-guide` skill and start the one "
+              "that fits yourself; one marked (3) only after `~/.agents/modules/skill-guide/skill-guide usage` says "
+              "enough.")
+    return 0
+
+
+def main():
+    a = [x for x in sys.argv[1:] if x != "--codex"]
+    c = a[0] if a else ""
+    try:
+        if c == "list":
+            return cmd_list(a[1:])
+        if c == "usage":
+            return cmd_usage()
+        if c == "hook":
+            return cmd_hook()
+        if c == "remind":
+            return cmd_remind()
+    except Exception:  # a hook must never break a session
+        return 0 if c in ("hook", "remind") else 1
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

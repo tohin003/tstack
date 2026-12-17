@@ -1,0 +1,64 @@
+{
+  "description": "Knows every skill on this machine (what it does, when it helps, what it costs, whether it waits for the user), says so at session start, and reads how much usage is left.",
+  "test": "test.sh",
+  "targets": {
+    "claude": {
+      "hooks": [
+        {
+          "event": "SessionStart",
+          "run": "skill-guide",
+          "timeout": 10,
+          "args": "hook"
+        },
+        {
+          "event": "UserPromptSubmit",
+          "run": "skill-guide",
+          "timeout": 10,
+          "args": "remind"
+        }
+      ],
+      "links": [
+        {
+          "from": "skills/skill-guide",
+          "to": "skills/skill-guide"
+        }
+      ],
+      "settings_lists": [
+        {
+          "key": "permissions.allow",
+          "value": "Edit(~/.agents/modules/skill-guide/skills/skill-guide/guide.md)"
+        }
+      ]
+    },
+    "codex": {
+      "hooks": [
+        {
+          "event": "SessionStart",
+          "run": "skill-guide",
+          "timeout": 10,
+          "args": "hook --codex"
+        },
+        {
+          "event": "UserPromptSubmit",
+          "run": "skill-guide",
+          "timeout": 10,
+          "args": "remind"
+        }
+      ],
+      "links": [
+        {
+          "from": "skills/skill-guide",
+          "to": "skills/skill-guide"
+        }
+      ]
+    },
+    "antigravity": {
+      "links": [
+        {
+          "from": "skills/skill-guide",
+          "to": "skills/skill-guide"
+        }
+      ]
+    }
+  }
+}

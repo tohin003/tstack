@@ -23,8 +23,8 @@ user's name for the shared setup in `~/.agents`. To change any part of it, read
    (`--no-verify`, `HUSKY=0`). Never merge a pull request unless asked for exactly that.
 3. **Production and anything that cannot be undone.** Deploys, publishes, migrations on real data,
    infrastructure changes, deleting data, messages to real people: stop and ask first, every time.
-4. **Never fake a result.** A check that did not run is reported as not run. A failing check is
-   reported as failing.
+   A message the user ordered to a named person is already approved: send it, also when they are away.
+4. **Never fake a result.** A check that did not run is reported as not run, a failing one as failing.
 5. **A refusal is final.** When a hook or a permission rule refuses a command, do not look for
    another way to run it; tell the user what you wanted to run and why. A refusal that names a
    rule you can follow (no attribution line, a commit format) is different: follow it and go on.
@@ -78,11 +78,11 @@ Everything else goes through these steps.
   it, or say in one line why it does not apply.
 - **Truthstone**, where it is on, holds a "done" that the test results contradict: fix the cause.
 
-## pstack
+## Skills that wait for the user
 
-Lauren Tan's skills, where installed. Six small ones start by themselves when a task fits; the user
-starts the others, her whole workflow with `/pstack:poteto-mode`. Inside one of her playbooks the
-rules above and steps 4 to 7 still hold: one review where step 5 asks for one, no extra rounds.
+Six of pstack's skills (Lauren Tan's) start by themselves; most others wait for the user. `skill-guide`
+knows them all: offer one at its moment; in a run you were told to finish alone, choose by its rules.
+Inside a skill the rules above and steps 4 to 7 still hold: one review where step 5 asks for one.
 
 ## The lead and the workers
 
