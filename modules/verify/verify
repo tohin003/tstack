@@ -26,7 +26,8 @@ folder from the current one up to the root is tried in turn instead. A root that
 wins, and rule 1 looks at the root only.
 
 Options: --list prints the chosen checks as name<TAB>command and runs nothing; --timeout SECONDS
-changes the limit per check (default 540, which fits inside a ten-minute shell-tool limit). Exit 0
+changes the limit per check (default 540, which fits inside a ten-minute shell-tool limit);
+--force runs the checks even on a tree that already passed them. Exit 0
 when every check passed, 1 when one failed or timed out, 3 when there are no checks. Stopping
 verify (Ctrl-C, or the tool that started it giving up) also stops the check it is running.
 
@@ -34,16 +35,29 @@ Inside a repository the result is written to <git dir>/agent-global/verify.json 
 tree's identity from treestate.py, before and after the checks ran (a check may write files), so
 the stop gate can tell that the checks ran on this exact tree. A run with no checks writes no record.
 
+A tree that already passed is not checked again: when the record says pass, its identity after the
+run equals the tree's identity now, it holds the same check names and commands that would be chosen
+now (a record without commands never counts) and it is less than 1 hour old, verify prints one
+line saying so and exits 0 without running anything. A failed record is never reused.
+
+That decision uses its own, wider identity (reuse_identity, stored as reuse_before and reuse_after
+beside the stop gate's fields): HEAD, the path, mode and content hash of every file that differs
+from HEAD or is untracked, whatever its type, and the path, size and mtime of every ignored single
+file such as .env. It must be equal before the run, after it and now, so a check that changes such
+a file is never reused. Changes inside ignored folders (node_modules, build output) are not seen.
+
 To switch the module off, run `~/.agents/setup disable verify`.
 """
 
 import argparse
 import datetime
 import glob
+import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import signal
 import subprocess
 import sys
@@ -56,6 +70,7 @@ import treestate  # noqa: E402
 
 TAIL_LINES = 20
 DEFAULT_TIMEOUT = 540
+REUSE_HOURS = 1
 RUNNING = []  # the check in progress, so a signal can stop it
 
 
@@ -262,6 +277,57 @@ def run_check(command, root, timeout):
         return result, time.time() - start, tail(out)
 
 
+def reuse_identity(root):
+    """A hash of everything a check could read that git shows as changed or ignored-but-present, or None."""
+    base = treestate._base(root)
+    diff = treestate.git(root, "diff", "--name-only", "--no-renames", "-z", base, "--")
+    untracked = treestate._untracked(root)
+    ignored = treestate.git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+    if diff is None or untracked is None or ignored is None:
+        return None
+    h = hashlib.sha256((base + "\n").encode())
+    for p in sorted((set(diff.split("\0")) | set(untracked)) - {""}):
+        full = os.path.join(root, p)
+        try:
+            st = os.lstat(full)
+            if stat.S_ISLNK(st.st_mode):
+                body = os.readlink(full).encode("utf-8", "surrogateescape")
+            elif stat.S_ISREG(st.st_mode):
+                with open(full, "rb") as fh:
+                    body = hashlib.sha256(fh.read()).digest()
+            else:
+                body = b""
+            state = "%o %s" % (st.st_mode, body.hex())
+        except OSError:
+            state = "gone"
+        h.update(("C %s %s\n" % (p, state)).encode("utf-8", "surrogateescape"))
+    for p in sorted(x for x in ignored.split("\0") if x and not x.endswith("/")):
+        try:
+            st = os.lstat(os.path.join(root, p))
+            state = "%d %d" % (st.st_size, st.st_mtime_ns)
+        except OSError:
+            state = "gone"
+        h.update(("I %s %s\n" % (p, state)).encode("utf-8", "surrogateescape"))
+    return h.hexdigest()
+
+
+def passed_before(gitdir, tree, checks, reuse):
+    """The time of the record when it says these checks passed on this exact tree recently, else None."""
+    try:
+        with open(treestate.record_path(gitdir), encoding="utf-8") as fh:
+            rec = json.load(fh)
+        when = datetime.datetime.fromisoformat(rec["time"])
+        age = datetime.datetime.now(datetime.timezone.utc) - when
+        ran = [(c["name"], c["command"]) for c in rec["checks"]]
+        if rec["result"] == "pass" and rec["tree_after"] == tree \
+                and reuse and rec["reuse_before"] == reuse and rec["reuse_after"] == reuse and ran == [(n, c) for n, c, _ in checks] \
+                and datetime.timedelta(0) <= age < datetime.timedelta(hours=REUSE_HOURS):
+            return rec["time"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
 def print_table(rows):
     header = ("CHECK", "COMMAND", "RESULT", "SECONDS")
     cells = [header] + [(n, c, r, "%.1f" % s) for n, c, r, s, _ in rows]
@@ -274,6 +340,7 @@ def print_table(rows):
 def main(argv):
     ap = argparse.ArgumentParser(prog="verify", description="Run the project's checks and record the result.")
     ap.add_argument("--list", action="store_true", help="print the chosen checks and run nothing")
+    ap.add_argument("--force", action="store_true", help="run the checks even when this tree already passed them")
     ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, metavar="SECONDS",
                     help="limit per check (default %d)" % DEFAULT_TIMEOUT)
     args = ap.parse_args(argv)
@@ -294,6 +361,13 @@ def main(argv):
 
     gitdir = treestate.git_dir(root) if top else None
     tree = treestate.tree_identity(root) if gitdir else None
+    reuse = reuse_identity(root) if gitdir else None
+    before = None if args.force or not tree else passed_before(gitdir, tree, checks, reuse)
+    if before:
+        print("These checks already passed on this exact tree (recorded %s). Nothing was run; "
+              "`verify --force` runs them again. Changes inside ignored folders (node_modules, build output) "
+              "are not seen." % before)
+        return 0
     print("Each check may take up to %d s. If the tool running this gives up sooner, raise its limit." % args.timeout,
           flush=True)
     subs = sorted({os.path.relpath(f, os.path.realpath(root)) for _, _, f in checks if f != root})
@@ -317,8 +391,10 @@ def main(argv):
         treestate.write_record(gitdir, {
             "tree": tree,
             "tree_after": treestate.tree_identity(root),
+            "reuse_before": reuse,
+            "reuse_after": reuse_identity(root),
             "result": "pass" if ok else "fail",
-            "checks": [{"name": n, "result": r, "seconds": round(s, 1)} for n, _, r, s, _ in rows],
+            "checks": [{"name": n, "command": c, "result": r, "seconds": round(s, 1)} for n, c, r, s, _ in rows],
             "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         })
     elif top:

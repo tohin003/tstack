@@ -1,0 +1,7 @@
+# pstack skills that may start by themselves; every other pstack skill waits for a slash command.
+blast-radius
+tdd
+typescript-best-practices
+principle-fix-root-causes
+principle-prove-it-works
+principle-test-behavior-not-implementation

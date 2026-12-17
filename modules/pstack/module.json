@@ -1,5 +1,6 @@
 {
   "description": "pstack workflows (playbooks, review panels) with its role models set to the agreement's tiers.",
+  "prepare": "skill-flags",
   "test": "test.sh",
   "targets": {
     "claude": {

@@ -1,7 +1,7 @@
 #!/bin/sh
 # ~/.agents/modules/verify/session-note.sh: tells the agent at session start which checks the project has.
 #
-# SessionStart hook for Claude Code, Codex, Gemini CLI and the Antigravity CLI (agy). It reads the
+# SessionStart hook for Claude Code, Codex and the Antigravity CLI (agy). It reads the
 # hook JSON on stdin for `cwd`, the project folder, and works from there (Antigravity runs hooks from
 # the folder of its hooks.json, not the project); without python3 or a usable `cwd` it stays in the
 # current folder. In a git repository that has no scripts/agent/session-context.sh of its own (that script has its own
@@ -10,10 +10,9 @@
 # exits 0.
 #
 # The agent is chosen by one flag; an unknown flag, and --codex, are ignored. With none (Claude
-# Code, Codex) the line is printed as plain text, which those tools add to the context. --gemini
-# prints {"hookSpecificOutput": {"additionalContext": "<line>"}}, since Gemini CLI wants JSON on
-# stdout. --agy prints {"injectSteps": [{"systemMessage": {"systemMessage": "<line>"}}]}. Both JSON
-# forms are built with python3 and print nothing when it is missing.
+# Code, Codex) the line is printed as plain text, which those tools add to the context. --agy
+# prints {"injectSteps": [{"systemMessage": {"systemMessage": "<line>"}}]}, built with python3; it
+# prints nothing when python3 is missing.
 #
 # To switch it off, run `~/.agents/setup disable verify`.
 
@@ -22,17 +21,15 @@ input=$(cat 2>/dev/null)
 # The agent is chosen by one flag (an unknown flag, and --codex, are ignored).
 dialect=
 for a in "$@"; do
-  case $a in --gemini | --agy) dialect=$a ;; esac
+  case $a in --agy) dialect=$a ;; esac
 done
 
 emit() { # emit <line>: the plain line, or the line inside the tool's JSON (nothing without python3)
   case $dialect in
-    --gemini | --agy)
+    --agy)
       command -v python3 >/dev/null 2>&1 || return 0
       python3 -c 'import json, sys
-text, flag = sys.argv[1:3]
-print(json.dumps({"hookSpecificOutput": {"additionalContext": text}} if flag == "--gemini"
-                 else {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}))' "$1" "$dialect" ;;
+print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": sys.argv[1]}}]}))' "$1" ;;
     *) printf '%s\n' "$1" ;;
   esac
 }

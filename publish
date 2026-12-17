@@ -1,0 +1,87 @@
+#!/bin/sh
+# publish [--dry-run] "<message>": put the COMMITTED state of tstack into the public repository
+# (remote `public`) as one new commit, without the owner's lessons log.
+#
+# Why it exists: origin is private and gets everything. A plain push of main to `public`, or a merge,
+# would carry the whole history, and the lessons sit in that history. So this script builds a new
+# tree from HEAD with modules/lessons/LESSONS.md replaced by LESSONS.template.md, refuses when any
+# lesson is still in it, and commits it on top of public's own tip only. The history of this
+# repository never travels. It never touches the real index, the working tree, branches or remotes.
+set -eu
+
+die() { echo "publish: $*" >&2; exit 1; }
+
+dry=0
+if [ "${1:-}" = --dry-run ]; then dry=1; shift; fi
+[ $# -eq 1 ] && [ -n "$1" ] || { echo 'usage: publish [--dry-run] "<message>"' >&2; exit 2; }
+msg=$1
+
+cd "$(dirname "$0")"
+cd "$(git rev-parse --show-toplevel)"
+
+lessons=modules/lessons/LESSONS.md
+tpl=modules/lessons/LESSONS.template.md
+
+git cat-file -e "HEAD:$tpl" 2>/dev/null || die "$tpl is missing in HEAD; nothing published"
+purl=$(git remote get-url public 2>/dev/null) || die "no remote named public; nothing published"
+ourl=$(git remote get-url origin 2>/dev/null || true)
+[ "$purl" != "$ourl" ] || die "public and origin have the same URL ($purl); nothing published"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+
+if [ -n "$(GIT_OPTIONAL_LOCKS=0 git status --porcelain)" ]; then
+  echo "publish: note: there are uncommitted changes; they are not published"
+fi
+
+# The new tree, in a temporary index.
+export GIT_INDEX_FILE=$tmp/index
+git read-tree HEAD
+mode=100644
+if git cat-file -e "HEAD:$lessons" 2>/dev/null; then mode=$(git ls-tree HEAD -- "$lessons" | cut -d' ' -f1); fi
+git update-index --add --cacheinfo "$mode,$(git rev-parse "HEAD:$tpl"),$lessons"
+tree=$(git write-tree)
+unset GIT_INDEX_FILE
+
+# Every lesson of HEAD's log that the template does not carry must be nowhere in the new tree.
+if git cat-file -e "HEAD:$lessons" 2>/dev/null; then
+  git show "HEAD:$tpl" >"$tmp/tpl"
+  git show "HEAD:$lessons" | awk -v tpl="$tmp/tpl" '
+    BEGIN { while ((getline l < tpl) > 0) known[l] = 1 }
+    substr($0, 1, 2) == "- " && length($0) > 20 && !($0 in known) { print substr($0, 3) }' >"$tmp/patterns"
+  if [ -s "$tmp/patterns" ] && git grep -a -F -q -f "$tmp/patterns" "$tree" --; then
+    hit=$(git grep -a -F -l -f "$tmp/patterns" "$tree" -- | head -3 | tr '\n' ' ')
+    die "a lesson of $lessons is still in the new tree ($hit); nothing published"
+  fi
+fi
+
+# Paths that must never be public.
+git ls-tree -r --name-only -z "$tree" | tr '\0' '\n' | while IFS= read -r p; do
+  case $p in
+    memory | memory/* | skills | skills/* | .generated | .generated/*) echo "$p"; continue ;;
+  esac
+  case ${p##*/} in
+    .env.example) ;;
+    .env | .env.*) echo "$p" ;;
+  esac
+done >"$tmp/bad"
+if [ -s "$tmp/bad" ]; then
+  die "the new tree holds a path that must stay private ($(head -3 "$tmp/bad" | tr '\n' ' ')); nothing published"
+fi
+
+# public's tip, if it has one.
+tip=
+if [ -n "$(git ls-remote "$purl" refs/heads/main)" ]; then
+  git fetch -q "$purl" refs/heads/main || die "could not fetch main of public"
+  tip=$(git rev-parse FETCH_HEAD)
+  if [ "$(git rev-parse "$tip^{tree}")" = "$tree" ]; then echo "Nothing to publish"; exit 0; fi
+fi
+
+if [ -n "$tip" ]; then new=$(git commit-tree "$tree" -p "$tip" -m "$msg"); else new=$(git commit-tree "$tree" -m "$msg"); fi
+
+if [ "$dry" = 1 ]; then
+  git diff --stat "${tip:-$(git hash-object -t tree /dev/null)}" "$new"
+else
+  git push -q "$purl" "$new:refs/heads/main" || die "push to public was refused (someone pushed meanwhile?); nothing was forced"
+fi
+echo "$(git rev-parse --short "$new") $purl$([ "$dry" = 1 ] && echo ' (dry run, not pushed)')"

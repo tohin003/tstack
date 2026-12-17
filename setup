@@ -24,7 +24,7 @@ BACKUP = ".before-agents-setup"
 HOOK_PY = ('f="$HOME/.agents/modules/%s/%s"; [ -f "$f" ] && command -v python3 >/dev/null 2>&1'
            ' && exec python3 "$f"%s; cat >/dev/null; exit 0')
 HOOK_SH = 'f="$HOME/.agents/modules/%s/%s"; [ -f "$f" ] && exec sh "$f"%s; cat >/dev/null; exit 0'
-SETTINGS_KINDS = ("claude", "gemini")  # hooks and lists go into the profile's settings.json
+SETTINGS_KINDS = ("claude",)  # hooks and lists go into the profile's settings.json
 GENERATED_KINDS = ("codex", "antigravity")  # hooks go to .generated/, the profile's hooks.json links there
 
 
@@ -142,11 +142,10 @@ def c_lines(p, m, e):
         texts.append(text)
 
 
-def hook_group(m, e, per_second=1):
-    """per_second: the tool's timeout unit per second (1000 for a tool that counts milliseconds)."""
+def hook_group(m, e):
     run, args = e["run"], (" " + e["args"]) if e.get("args") else ""
     command = (HOOK_PY if run.endswith(".py") else HOOK_SH) % (m.name, run, args)
-    hook = {"type": "command", "command": command, "timeout": e.get("timeout", 10) * per_second}
+    hook = {"type": "command", "command": command, "timeout": e.get("timeout", 10)}
     if e.get("status"):
         hook["statusMessage"] = e["status"]
     group = {"matcher": e["matcher"]} if e.get("matcher") else {}
@@ -156,7 +155,7 @@ def hook_group(m, e, per_second=1):
 
 def c_hooks(p, m, e):
     if p.kind in SETTINGS_KINDS + GENERATED_KINDS:
-        p.hooks.append((m.name,) + hook_group(m, e, 1000 if p.kind == "gemini" else 1))
+        p.hooks.append((m.name,) + hook_group(m, e))
 
 
 def c_plugins(p, m, e):
@@ -305,7 +304,7 @@ class Profile:
                 self.do("link %s -> %s" % (dest, target), make_link, dest, target)
         folders = set(self.own["dirs"])
         try:  # one level down too, so the links of a module whose folder was deleted are found;
-            # a profile inside this one (~/.gemini/config in ~/.gemini) sweeps its own folder
+            # a profile inside this one sweeps its own folder
             folders |= {e.path for e in os.scandir(self.dir)
                         if e.is_dir(follow_symlinks=False) and e.path not in self.ctx.dirs}
         except OSError:

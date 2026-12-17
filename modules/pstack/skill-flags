@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""modules/pstack/skill-flags: set disable-model-invocation in the installed pstack skills.
+
+A skill named in model-started.txt gets `false` (it may start by itself); every other skill gets
+`true` (the user starts it with a slash command). Only that one frontmatter line changes, and only
+when it differs. Runs from `setup apply` (prepare) and from the SessionStart note, so a plugin
+update is put right again. Prints one line per profile that changed; nothing otherwise.
+  skill-flags [--check] [--profile DIR]    --check changes nothing and exits 1 when a flag differs
+"""
+import json
+import os
+import re
+import sys
+import tempfile
+
+HOME = os.environ.get("HOME") or os.path.expanduser("~")
+HERE = os.path.dirname(os.path.realpath(__file__))
+FLAG = re.compile(rb"^disable-model-invocation:.*?(\r?\n?)$")
+
+
+def load(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def expand(d):
+    return os.path.abspath(HOME + d[1:] if d.startswith("~") else d)
+
+
+def installs(profile):
+    try:
+        records = load(os.path.join(profile, "plugins", "installed_plugins.json"))["plugins"]["pstack@cursor-plugins"]
+        paths = [os.path.realpath(r["installPath"]) for r in records if isinstance(r.get("installPath"), str)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+    return sorted({p for p in paths if "marketplaces" not in p.split(os.sep)
+                   and os.path.isdir(os.path.join(p, "skills"))})
+
+
+def fix(path, want, check):
+    """Return True when the flag line differs (and rewrite the file unless check)."""
+    with open(path, "rb") as f:
+        lines = f.read().splitlines(True)
+    if not lines or lines[0].rstrip(b"\r\n") != b"---":
+        return False
+    for i in range(1, len(lines)):
+        if lines[i].rstrip(b"\r\n") == b"---":
+            return False
+        m = FLAG.match(lines[i])
+        if m:
+            new = b"disable-model-invocation: " + (b"false" if want else b"true") + m.group(1)
+            if new == lines[i]:
+                return False
+            if not check:
+                lines[i] = new
+                fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+                with os.fdopen(fd, "wb") as f:
+                    f.write(b"".join(lines))
+                os.chmod(tmp, os.stat(path).st_mode & 0o7777)
+                os.replace(tmp, path)
+            return True
+    return False
+
+
+def main(argv):
+    check = "--check" in argv
+    only = argv[argv.index("--profile") + 1] if "--profile" in argv and argv.index("--profile") + 1 < len(argv) else None
+    with open(os.path.join(HERE, "model-started.txt"), encoding="utf-8") as f:
+        names = {l.split("#")[0].strip() for l in f} - {""}
+    if only:
+        profiles = [only]
+    else:
+        try:
+            profiles = [p["dir"] for p in load(os.path.join(HOME, ".agents", "profiles.json"))["profiles"]
+                        if p.get("kind") == "claude"]
+        except (OSError, ValueError, KeyError, TypeError):
+            profiles = []
+    differs, seen = False, set()
+    for dir_ in profiles:
+        profile = expand(dir_)
+        user = model = 0
+        for root in installs(profile) if os.path.isdir(profile) else []:
+            skills = os.path.join(root, "skills")
+            for name in sorted(os.listdir(skills)):
+                path = os.path.join(skills, name, "SKILL.md")
+                if os.path.isfile(path) and fix(path, name in names, check):
+                    if name in names:
+                        model += 1
+                    else:
+                        user += 1
+            for name in sorted(names - set(os.listdir(skills))):
+                if name not in seen:
+                    seen.add(name)
+                    sys.stderr.write("skill-flags: model-started.txt names %s, which %s does not have\n" % (name, root))
+        if user or model:
+            differs = True
+            print("%s: %d set to user-started, %d to model-started" % (dir_, user, model))
+    return 1 if (check and differs) else 0
+
+
+sys.exit(main(sys.argv[1:]))

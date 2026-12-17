@@ -50,23 +50,6 @@
         }
       ]
     },
-    "gemini": {
-      "links": [
-        {
-          "from": "AGENTS.md",
-          "to": "AGENTS.md"
-        }
-      ],
-      "settings_lists": [
-        {
-          "key": "context.fileName",
-          "value": "AGENTS.md",
-          "default": [
-            "GEMINI.md"
-          ]
-        }
-      ]
-    },
     "other": {
       "links": [
         {

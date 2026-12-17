@@ -32,22 +32,6 @@
         }
       ]
     },
-    "gemini": {
-      "hooks": [
-        {
-          "event": "SessionStart",
-          "run": "session-note.sh",
-          "args": "--gemini",
-          "timeout": 10
-        }
-      ],
-      "links": [
-        {
-          "from": "skills/agent-retro",
-          "to": "skills/agent-retro"
-        }
-      ]
-    },
     "antigravity": {
       "hooks": [
         {
@@ -55,6 +39,12 @@
           "run": "session-note.sh",
           "args": "--agy",
           "timeout": 10
+        }
+      ],
+      "links": [
+        {
+          "from": "skills/agent-retro",
+          "to": "skills/agent-retro"
         }
       ]
     }

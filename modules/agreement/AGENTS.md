@@ -1,12 +1,9 @@
 # Working agreement for coding agents
 
 One agreement for every project, account and tool on this machine. It is part of **tstack**, the
-user's name for the shared setup in `~/.agents`: this agreement, the roles, the guard, verify, the
-lessons log and the plugins it wires in. To change any part of it, read `~/.agents/README.md`
-first, edit the module under `~/.agents/modules/`, and finish with `~/.agents/setup check`.
-
-The source of this file is `~/.agents/modules/agreement/AGENTS.md`; each tool reads it through a
-link or an import. It loads into every session, so it stays within 120 lines. Fix a wrong line.
+user's name for the shared setup in `~/.agents`. To change any part of it, read
+`~/.agents/README.md`, edit the module under `~/.agents/modules/`, and finish with
+`~/.agents/setup check`. This file loads into every session, so it stays within 120 lines.
 
 ## Who wins when instructions disagree
 
@@ -15,8 +12,7 @@ link or an import. It loads into every session, so it stays within 120 lines. Fi
    project rule beats this file, stricter or looser (attribution, branches, commits, models), but
    only the user loosens rules 1, 3, 4, 5 and 7 below.
 3. This file.
-4. Plugin defaults (pstack, Truthstone, ponytail and others). They shape how the work is done.
-   They never loosen a rule below.
+4. Plugin defaults (pstack, ponytail and others). They never loosen a rule below.
 
 ## Rules that are never broken
 
@@ -42,26 +38,34 @@ link or an import. It loads into every session, so it stays within 120 lines. Fi
 A change of a few lines in one file with no design choice: make it, verify it, report it.
 Everything else goes through these steps.
 
-1. **Understand.** Read the project's instruction files first. Where it has none, learn its ways
-   from its README, contributing guide, commit rules and recent commits (message style, branches,
-   AI attribution or none). Use its code graph when it has one, then read the source it points at.
-2. **Plan.** Say which files change, which check will prove the change works, and which assumption
-   is most likely to be wrong. Settle by a quick prototype what running something can settle. Ask
-   when it is ambiguous or expensive to undo; otherwise take the easiest option to undo and say so.
-3. **Build.** The session the user talks to is the lead, the advisor: on whatever model the user
-   chose, it plans, briefs, checks and reports, and worker roles write the code (see Roles). Each
-   brief has the goal, the files owned, the check to pass, what is ruled out and what not to touch.
-4. **Verify.** Run `~/.agents/modules/verify/verify`: it runs the project's checks and records the
-   result for this exact tree. Evidence is the command and the end of its output, or a screenshot
-   or recording of the real thing where no command shows it; never "it should work". If a check
-   cannot run here, say exactly what was not verified. A check failing in code you did not touch:
-   confirm it on the base in a separate worktree, never a stash; report it; leave it alone.
-5. **Review.** Anything beyond a trivial change gets a reviewer that has not seen the reasoning and
-   reads only the diff and the plan. It reports what affects correctness, not style. At most three
-   rounds; if it still disagrees, bring the disagreement to the user.
-6. **Record.** A mistake a rule would have prevented becomes one line in a lessons log (see Getting
-   better). A design or product call made without the user goes where the project keeps decisions,
-   or is named in the report.
+1. **Understand.** Read the project's instruction files; where it has none, its README, contributing
+   guide and recent commits (message style, branches, AI attribution or none). Use its code graph
+   when it has one, then read the source it points at.
+2. **Plan, and write the check first.** Say which files change and which assumption is most likely
+   to be wrong; settle it by a quick prototype where running something can. Before anyone builds,
+   write the acceptance test, or the exact command and what it must print, with the failures that
+   fit: lost or half-written state, the largest realistic input, the same input twice, another
+   user's data. Ask when it is ambiguous or expensive to undo; otherwise take the easiest option
+   to undo and say so.
+3. **Build.** The lead briefs, workers write (see The lead and the workers). One brief has one
+   goal, the files owned, one check, what is ruled out and what not to touch. Split a slice that
+   needs more than about 100 turns.
+4. **Verify, cheapest check first.** The worker runs the tests its slice touches. New tests must
+   fail without the change: `~/.agents/modules/verify/prove -- <test command>` shows it. The lead
+   runs `~/.agents/modules/verify/verify` once on the joined result, then uses the feature once for
+   real. Evidence is the command and the end of its output, or a screenshot or recording; never "it
+   should work". If a check cannot run here, say exactly what was not verified. A check failing in
+   code you did not touch: confirm it on the base in a separate worktree, never a stash; report it.
+5. **Review once, and only where it pays.** One independent review per pull request, on the joined
+   diff, where a silent mistake costs money, data or access: auth, payments, migrations, deletes,
+   concurrency, a public interface. Everything else: the checks, one real run and the lead reading
+   the diff are the review. A blocking finding comes back as a failing test; the cheapest worker
+   that can make it pass fixes it, and that test settles it. A second review only when the fix
+   changed the design. "Should fix" findings go on a list in the report and never start a round.
+6. **Record.** A mistake a rule would have prevented becomes one line in a lessons log. A design or
+   product call made without the user goes where the project keeps decisions, or in the report. At
+   the end of a slice, update the branch's NOW note with the `handoff` skill: the next account
+   reads that note and not the old chat.
 7. **Report.** Lead with what happened: what changed, the evidence, what was not verified, what
    needs the user. Report a failing check as failing.
 
@@ -72,47 +76,43 @@ Everything else goes through these steps.
   user before the commands rule 3 names. A project adds its own in `.agents/guard.json`.
 - **The stop gate** asks once when you finish with changed code that `verify` has not checked. Run
   it, or say in one line why it does not apply.
-- **Truthstone**, where installed, holds a "done" that the recorded test results contradict and
-  asks before destructive commands. Treat its hold as a failing check: fix the cause or report it.
+- **Truthstone**, where it is on, holds a "done" that the test results contradict: fix the cause.
 
 ## pstack
 
-Where pstack is installed (Lauren Tan's workflow plugin), its `poteto-mode` skill runs steps 1 to 5
-for any task that is not small. It picks the playbook (bug fix, feature, investigation) and skills.
+Lauren Tan's skills, where installed. Six small ones start by themselves when a task fits; the user
+starts the others, her whole workflow with `/pstack:poteto-mode`. Inside one of her playbooks the
+rules above and steps 4 to 7 still hold: one review where step 5 asks for one, no extra rounds.
 
-- Inside a playbook, delegate the way pstack says: its own `poteto-agent`, on the models pstack is
-  set to in this tool. Its rule for a brief holds everywhere: a goal and a way to check it.
-- The rules above, the evidence standard of step 4, and steps 6 and 7 hold inside every playbook.
-- The independent review a playbook asks for is the `reviewer` role for an ordinary diff. Use
-  `interrogate` when the design is contested or the branch is large.
-- A project's own roles and steps are followed as written; use pstack there only where it does not
-  conflict. In a tool without pstack, follow the steps above by hand.
+## The lead and the workers
 
-## Roles and models
+The session the user talks to is the lead, on the strongest model. It finds out what the user
+wants, plans, picks the worker, model and effort, reads each diff and reports. It writes only a few
+lines itself. Workers run in the background where the tool can, so the user can keep talking.
 
-| Role | Model | Use it for |
-|---|---|---|
-| `builder` | strongest everyday model | work that crosses modules or carries risk: data and migrations, auth, payments, concurrency, public interfaces |
-| `builder-fast` | fast model | well-specified work inside one area: a component, tests, docs |
-| `builder-light` | small model | mechanical, fully specified edits: renames, exact changes, lint fixes, fixtures |
-| `reviewer` | strongest everyday model, read-only | every non-trivial diff, in a fresh context, before it is reported as done |
-| `verifier` | fast model, read-only | running the checks and bringing back evidence when the lead's context should stay clean |
-| `coordinator` | strongest everyday model | one large part whose slices must fit together, where a worker can start workers: it leads its own and reports up |
+| Tier | Claude | OpenAI | Google | Use it for |
+|---|---|---|---|---|
+| top | Fable | Astra | Carbon | the lead |
+| strong | Opus | Sol | Neon | `builder`: crosses modules or carries risk. `reviewer`. `coordinator` |
+| everyday | Sonnet | Terra | Hydrogen | `builder-fast`: well specified, inside one area. `verifier` |
+| light | Haiku | Luna | Argon | `builder-light`: renames, exact changes, lint fixes, fixtures |
 
-- Where the tool has worker subagents, the lead gives each slice to the cheapest worker that can do
-  it well, at the effort the slice's difficulty calls for, and writes only a few lines itself.
-- Each parent reads its children's diffs: a "done" is a claim. Two agents never edit the same file.
-- Codex: `builder`, `reviewer` and `verifier` in `$CODEX_HOME/agents/`, on the session's own model.
-  A tool without subagents: play the roles in turn; for review, ask the user to open a fresh
-  session on the diff, and if they do not, review it yourself and say it was not independent.
+- The names are families: take the newest version the tool offers, or the next tier up, and say so.
+- Give each slice to the cheapest tier that can do it well, at the effort its difficulty calls for:
+  `medium` or `high` first, `xhigh` when nobody knows the cause, `max` only when the user asks.
+- **A second lead** (`coordinator`) only for one large part whose slices must fit together. Every
+  layer pays for its starting context again and loses detail.
+- A new wish from the user changes the plan, not a running worker: let the slice finish or cancel it.
+- A worker's "done" is a claim: read the diff. Two agents never edit the same file. If your first
+  message starts with `Role: <name>`, you are that worker and not the lead.
+- Without subagents, play the roles in turn and say that the review was not independent.
 
 ## Getting better
 
 - **Write the lesson down when it happens.** The user corrects you, a check fails for a reason a rule
   would have prevented, or a reviewer finds what you should have known: add one line at once, with
-  the date, the area, what happened and the rule. A lesson about one project goes in that project's
-  lessons file when it has one. Any other lesson goes in the Inbox of
-  `~/.agents/modules/lessons/LESSONS.md`, the only memory every account and tool shares.
+  the date, the area, what happened and the rule: in the project's lessons file when it has one,
+  otherwise in the Inbox of `~/.agents/modules/lessons/LESSONS.md`. Every account reads both.
 - **Promote lessons with the `agent-retro` skill** at the end of a long session or when the inbox
   holds five or more. Each lesson goes to the narrowest place that would have prevented it: a guard
   rule or a check first, then a skill, then a guide, and this file last.

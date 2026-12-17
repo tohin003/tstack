@@ -1,2 +1,3 @@
 for t in modules/*/test.sh; do sh "$t" || exit 1; done
 bash tests/test-setup.sh
+bash tests/test-publish.sh

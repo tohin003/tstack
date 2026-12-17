@@ -1,5 +1,6 @@
 ---
 name: agent-project-setup
+disable-model-invocation: true
 description: Give a project its own agent layer on top of the shared setup - its rules, a guide per area, its checks and its guard rules. Use when the user asks to set up a project for agents. Offer it, and wait for a yes, when a project is worked on often and has no AGENTS.md, or when the same project-specific correction has come up twice.
 ---
 

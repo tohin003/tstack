@@ -21,8 +21,8 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 # payload <session> <tool> <path> <lines> <cwd> [agent_id]: the hook JSON for an edit of <lines> lines
 payload() {
-  python3 - "$@" <<'EOF'
-import json, sys
+  env TP="${TP:-/dev/null}" python3 - "$@" <<'EOF'
+import json, os, sys
 session, tool, path, n, cwd = sys.argv[1:6]
 body = "\n".join("line %d" % i for i in range(int(n)))
 inp = {"Edit": {"file_path": path, "old_string": "x", "new_string": body},
@@ -31,7 +31,7 @@ inp = {"Edit": {"file_path": path, "old_string": "x", "new_string": body},
                                                   {"old_string": body, "new_string": "y"}]},
        "NotebookEdit": {"notebook_path": path, "new_source": body},
        "Bash": {"command": "echo hi"}}[tool]
-d = {"session_id": session, "transcript_path": "/dev/null", "cwd": cwd, "tool_name": tool, "tool_input": inp}
+d = {"session_id": session, "transcript_path": os.environ["TP"], "cwd": cwd, "tool_name": tool, "tool_input": inp}
 if len(sys.argv) > 6:
     d["agent_id"], d["agent_type"] = sys.argv[6], "builder"
 print(json.dumps(d))
@@ -85,6 +85,64 @@ suite() {
   # a worker writes freely, and its edits do not use the advisor's budget
   gate allow "$s-a" Write "$R/big.py" 40 "$R" agent-1
   gate allow "$s-a" Write "$R/other.ts" 40 "$R" agent-1
+  # a T3 Code worker (delegate_task) is a top-level session: its first message names its role
+  H='[T3 Code: the agent in T3 thread "18a91ff5-50d1-4e40-9241-0e7c6a554e28" sent this message, not the user.]'
+  mktx() { python3 - "$@" <<'PYEOF'  # mktx <file> <first message> [later message]: a transcript with meta entries first
+import json, sys
+f, first = sys.argv[1], sys.argv[2]
+def entry(text, meta=False, plain=True):
+    e = {"type": "user", "message": {"role": "user", "content": text if plain else [{"type": "text", "text": text}]}}
+    if meta:
+        e["isMeta"] = True
+    return json.dumps(e)
+lines = ['{"type":"file-history-snapshot"}', entry("[T3 Code: ...] Role: builder", meta=True), entry(first, plain=len(sys.argv) < 5)]
+if len(sys.argv) > 3 and sys.argv[3]:
+    lines.append(entry(sys.argv[3]))
+open(f, "w").write("\n".join(lines) + "\n")
+PYEOF
+  }
+  mktx "$tmp/t-fast.jsonl" "$H"$'\n\nRole: builder-fast\nbuild it'
+  TP="$tmp/t-fast.jsonl"; gate allow "$s-w" Write "$R/big1.py" 40; gate allow "$s-w" Write "$R/big2.ts" 40; TP=
+  mktx "$tmp/t-light.jsonl" "$H"$'\nRole: builder-light.\n'
+  TP="$tmp/t-light.jsonl"; gate allow "$s-w2" Write "$R/big1.py" 40; TP=
+  mktx "$tmp/t-plain.jsonl" "$H"$'\nRole: builder and more\n'
+  TP="$tmp/t-plain.jsonl"; gate allow "$s-w3" Write "$R/big1.py" 40; TP=
+  mktx "$tmp/t-list.jsonl" "$H"$'\nRole: builder' "" list
+  TP="$tmp/t-list.jsonl"; gate allow "$s-w4" Write "$R/big1.py" 40; TP=
+  mktx "$tmp/t-norole.jsonl" "$H"$'\nbuild it'
+  TP="$tmp/t-norole.jsonl"; gate deny "$s-w5" Write "$R/big1.py" 40; TP=
+  mktx "$tmp/t-coord.jsonl" "$H"$'\nRole: coordinator\n'
+  TP="$tmp/t-coord.jsonl"; gate deny "$s-w6" Write "$R/big1.py" 40; TP=
+  mktx "$tmp/t-rev.jsonl" "$H"$'\nRole: reviewer\n'
+  TP="$tmp/t-rev.jsonl"; gate deny "$s-w7" Write "$R/big1.py" 40; TP=
+  mktx "$tmp/t-longer.jsonl" "$H"$'\nRole: builder-fastest\n'
+  TP="$tmp/t-longer.jsonl"; gate deny "$s-w8" Write "$R/big1.py" 40; TP=
+  mktx "$tmp/t-user.jsonl" $'Role: builder-fast\nbuild it'
+  TP="$tmp/t-user.jsonl"; gate deny "$s-w9" Write "$R/big1.py" 40; TP=
+  mktx "$tmp/t-later.jsonl" "please help" "$H"$'\nRole: builder-fast'
+  TP="$tmp/t-later.jsonl"; gate deny "$s-w10" Write "$R/big1.py" 40; TP=
+  mktx "$tmp/t-late.jsonl" "$H"$'\nplease\nRole: builder-fast'
+  TP="$tmp/t-late.jsonl"; gate deny "$s-w11" Write "$R/big1.py" 40; TP=
+  # T3 Code also puts its own "Act as the ... sub-agent" line before the role line
+  HA='Act as the implementation sub-agent for this task.'
+  mktx "$tmp/t-act-fast.jsonl" "$H"$'\n'"$HA"$'\nRole: builder-fast\nbuild it'
+  TP="$tmp/t-act-fast.jsonl"; gate allow "$s-w16" Write "$R/big1.py" 40; TP=
+  mktx "$tmp/t-act-coord.jsonl" "$H"$'\n'"$HA"$'\nRole: coordinator\n'
+  TP="$tmp/t-act-coord.jsonl"; gate deny "$s-w17" Write "$R/big1.py" 40; TP=
+  mktx "$tmp/t-act-other.jsonl" "$H"$'\nPlease help.\nRole: builder-fast'
+  TP="$tmp/t-act-other.jsonl"; gate deny "$s-w18" Write "$R/big1.py" 40; TP=
+  mktx "$tmp/t-act-norole.jsonl" "$H"$'\n'"$HA"$'\nbuild it'
+  TP="$tmp/t-act-norole.jsonl"; gate deny "$s-w19" Write "$R/big1.py" 40; TP=
+  TP="$tmp/none.jsonl"; gate deny "$s-w12" Write "$R/big1.py" 40; TP=
+  echo 'garbage' >"$tmp/t-bad.jsonl"
+  TP="$tmp/t-bad.jsonl"; gate deny "$s-w13" Write "$R/big1.py" 40; TP=
+  TP="$tmp"; gate deny "$s-w14" Write "$R/big1.py" 40; TP=
+  # a 50 MB transcript is not read whole
+  { head -n 3 "$tmp/t-fast.jsonl"; python3 -c 'print(("x" * 999 + "\n") * 50000, end="")'; } >"$tmp/t-big.jsonl"
+  TP="$tmp/t-big.jsonl"; t0=$(date +%s); gate allow "$s-w15" Write "$R/big1.py" 40; TP=
+  ok "a 50 MB transcript is gated in two seconds" "[ $(($(date +%s) - t0)) -le 2 ]"
+  # the worker's edits are not counted: the advisor's own budget is untouched
+  gate allow "$s-w" Edit "$R/src/app.py" 3
   # docs never count
   gate allow "$s-a" Write "$R/README.md" 40
   gate allow "$s-a" Write "$R/docs/guide.py" 40
@@ -96,6 +154,7 @@ suite() {
   gate deny "$s-a" Edit "$R/src/other.py" 1
   ok "the deny output is one JSON object with permissionDecision deny" \
     "python3 -c 'import json,sys; h=json.load(open(sys.argv[1]))[\"hookSpecificOutput\"]; assert h[\"hookEventName\"]==\"PreToolUse\" and h[\"permissionDecision\"]==\"deny\"' $tmp/out"
+  ok "the reason says how to start a worker in T3 Code" "grep -q 'delegate_task' $tmp/out && grep -q 'Role: builder-fast' $tmp/out"
   ok "the reason names the file, the budget, the workers and the opt-outs" \
     "grep -q 'src/other.py' $tmp/out && grep -q '12 lines' $tmp/out && grep -q 'builder-light' $tmp/out && grep -q 'AGENTS_ADVISOR=off' $tmp/out && grep -q 'advisor-off' $tmp/out && grep -q 'setup disable advisor' $tmp/out"
   # the denied file was not recorded: the first one still has room

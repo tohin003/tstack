@@ -1,0 +1,65 @@
+{
+  "description": "One memory folder per project shared by every Claude Code account, a session-start note of where the work on this branch stands, and the handoff skill.",
+  "prepare": "prepare",
+  "test": "test.sh",
+  "targets": {
+    "claude": {
+      "hooks": [
+        {
+          "event": "SessionStart",
+          "run": "memory.py",
+          "timeout": 10,
+          "args": "hook"
+        }
+      ],
+      "links": [
+        {
+          "from": "skills/handoff",
+          "to": "skills/handoff"
+        }
+      ],
+      "settings_lists": [
+        {
+          "key": "permissions.allow",
+          "value": "Edit(~/.agents/memory/**)"
+        },
+        {
+          "key": "permissions.allow",
+          "value": "Edit(~/.claude*/projects/*/memory/**)"
+        }
+      ]
+    },
+    "codex": {
+      "hooks": [
+        {
+          "event": "SessionStart",
+          "run": "memory.py",
+          "timeout": 10,
+          "args": "hook --codex"
+        }
+      ],
+      "links": [
+        {
+          "from": "skills/handoff",
+          "to": "skills/handoff"
+        }
+      ]
+    },
+    "antigravity": {
+      "hooks": [
+        {
+          "event": "SessionStart",
+          "run": "memory.py",
+          "timeout": 10,
+          "args": "hook --agy"
+        }
+      ],
+      "links": [
+        {
+          "from": "skills/handoff",
+          "to": "skills/handoff"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,5 @@
+#!/bin/sh
+# modules/memory/prepare: links every project's memory folder to the shared store. Run by `setup apply`
+# before it links. Safe to run again; prints a line per change and nothing when nothing changed.
+command -v python3 >/dev/null 2>&1 || exit 0
+exec python3 "$(dirname "$0")/memory.py" link

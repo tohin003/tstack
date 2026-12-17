@@ -2,7 +2,7 @@
 # ~/.agents/modules/pstack/test.sh: self-test for session-note.sh.
 #
 # Gives the note throwaway profiles with a plugins/installed_plugins.json of known content and
-# checks what it prints: the paragraph with the plugin's folder and version when the original pstack
+# checks what it prints (and that it leaves the skill flags right): the paragraph with the plugin's folder and version when the original pstack
 # is installed (in the profile named by CLAUDE_CONFIG_DIR, or ~/.claude under a temporary HOME), and
 # nothing in every other case. Touches nothing outside a temporary folder. Prints "N of M pstack
 # cases passed" and exits 0 only when every case passed.
@@ -15,6 +15,7 @@ trap 'rm -rf "$tmp"' EXIT
 n=0
 fail=0
 NOTE="$here/session-note.sh"
+FLAGS="$here/skill-flags"
 
 expect() { # expect <label> <want> <got>
   n=$((n + 1))
@@ -25,8 +26,8 @@ expect() { # expect <label> <want> <got>
 }
 
 want() { # want <path> <version>: the note for a plugin installed there
-  printf "pstack (Lauren Tan's own build, %s) is installed at %s. Its skills, all but setup-pstack, do not load through the Skill tool. For a task that is not small (more than one file, a design choice, a bug whose cause is unknown, a performance problem), read %s/docs/harness/claude-code.md once in this session, then %s/skills/poteto-mode/SKILL.md, and follow it. Any other pstack skill is at %s/skills/<name>/SKILL.md. What the user asks and the working agreement come first." \
-    "$2" "$1" "$1" "$1" "$1"
+  printf "pstack (Lauren Tan's skills, %s) is at %s. Six of them start by themselves when a task fits; the user starts the others with a slash command (/pstack:<name>), her whole workflow with /pstack:poteto-mode. When the user asks for one by name, read %s/skills/<name>/SKILL.md. The working agreement comes first." \
+    "$2" "$1" "$1"
 }
 
 plugin() { # plugin <folder>: an installed copy of the original, with its poteto-mode skill
@@ -78,6 +79,65 @@ record "$tmp/both" "{\"plugins\": {\"pstack@cursor-plugins\": [{\"scope\": \"pro
 expect "the user install comes first" "$(want "$P" 1.2.3)" "$(note "$tmp/home" "$tmp/both")"
 record "$tmp/gone-user" "{\"plugins\": {\"pstack@cursor-plugins\": [{\"scope\": \"user\", \"installPath\": \"$tmp/gone\", \"version\": \"9\"}, {\"scope\": \"project\", \"installPath\": \"$Q\", \"version\": \"2.0.0\"}]}}"
 expect "a missing user folder falls back to an installed one" "$(want "$Q" 2.0.0)" "$(note "$tmp/home" "$tmp/gone-user")"
+
+# skill-flags: a temporary home with a profile list, two profiles and a marketplace copy
+fh="$tmp/fh"
+F="$fh/.claude/plugins/cache/cursor-plugins/pstack/1"
+M="$fh/.claude/plugins/marketplaces/cursor-plugins/pstack"
+mkdir -p "$fh/.agents"
+printf '%s\n' '{"profiles": [{"kind": "claude", "dir": "~/.claude"}, {"kind": "claude", "dir": "~/.nope"}, {"kind": "claude", "dir": "~/.nopstack"}, {"kind": "claude", "dir": "~/.broken"}, {"kind": "codex", "dir": "~/.codex"}]}' >"$fh/.agents/profiles.json"
+for s in blast-radius tdd typescript-best-practices principle-fix-root-causes principle-prove-it-works principle-test-behavior-not-implementation why bro setup-pstack; do
+  for d in "$F" "$M"; do
+    mkdir -p "$d/skills/$s"
+    if [ "$s" = setup-pstack ]; then
+      printf -- '---\nname: %s\n---\n# x\n' "$s" >"$d/skills/$s/SKILL.md"
+    else
+      printf -- '---\nname: %s\ndisable-model-invocation: false\n---\n# x\ndisable-model-invocation: true\n' "$s" >"$d/skills/$s/SKILL.md"
+    fi
+  done
+done
+chmod 640 "$F/skills/why/SKILL.md"
+record "$fh/.claude" "{\"plugins\": {\"pstack@cursor-plugins\": [{\"scope\": \"user\", \"installPath\": \"$F\", \"version\": \"1\"}]}}"
+mkdir -p "$fh/.nopstack/plugins" "$fh/.broken/plugins"
+record "$fh/.nopstack" '{"plugins": {}}'
+echo '{ not json' >"$fh/.broken/plugins/installed_plugins.json"
+flag() { sed -n 's/^disable-model-invocation: //p' "$F/skills/$1/SKILL.md" | head -1; }
+flags() { env HOME="$fh" "$FLAGS" "$@" 2>&1; echo "exit $?"; }
+mtimes() { find "$F" -name SKILL.md -exec stat -f '%N %m' {} \; 2>/dev/null || find "$F" -name SKILL.md -exec stat -c '%n %Y' {} \;; }
+mkdir -p "$F/skills/poteto-mode"
+echo '# poteto-mode' >"$F/skills/poteto-mode/SKILL.md"
+sed -i.bak 's/^disable-model-invocation: false/disable-model-invocation: true/' "$F/skills/tdd/SKILL.md"
+rm -f "$F/skills/tdd/SKILL.md.bak"
+
+expect "--check finds the wrong flags" "~/.claude: 2 set to user-started, 1 to model-started
+exit 1" "$(flags --check)"
+expect "--check changes nothing" false "$(flag why)"
+expect "a run sets the flags" "~/.claude: 2 set to user-started, 1 to model-started
+exit 0" "$(flags)"
+expect "the six start by themselves" "false false false false false false" "$(for s in blast-radius tdd typescript-best-practices principle-fix-root-causes principle-prove-it-works principle-test-behavior-not-implementation; do printf '%s ' "$(flag $s)"; done | sed 's/ $//')"
+expect "the others wait for a slash command" "true true" "$(flag why) $(flag bro)"
+expect "a flag line in the body is untouched" 1 "$(sed -n '/^# x/,$p' "$F/skills/bro/SKILL.md" | grep -c '^disable-model-invocation: true')"
+expect "a skill without the line is left alone" "---
+name: setup-pstack
+---
+# x" "$(cat "$F/skills/setup-pstack/SKILL.md")"
+expect "the marketplace copy is untouched" "false" "$(sed -n 's/^disable-model-invocation: //p' "$M/skills/why/SKILL.md" | head -1)"
+expect "the file mode is kept" 640 "$(stat -f %Lp "$F/skills/why/SKILL.md" 2>/dev/null || stat -c %a "$F/skills/why/SKILL.md")"
+before=$(mtimes)
+sleep 1
+expect "a second run prints nothing" "exit 0" "$(flags)"
+expect "a second run changes no mtime" "$before" "$(mtimes)"
+expect "--check on a right tree is silent" "exit 0" "$(flags --check)"
+awk '!d && /^disable-model-invocation: true/ {print "disable-model-invocation: false"; d=1; next} {print}' "$F/skills/bro/SKILL.md" >"$tmp/bro" && cat "$tmp/bro" >"$F/skills/bro/SKILL.md"
+expect "--check finds one wrong flag" "~/.claude: 1 set to user-started, 0 to model-started
+exit 1" "$(flags --check)"
+expect "a missing profile folder is skipped" "exit 0" "$(flags --profile "$fh/.nope")"
+expect "a profile without pstack is skipped" "exit 0" "$(flags --profile "$fh/.nopstack")"
+expect "a broken installed_plugins.json is skipped" "exit 0" "$(flags --profile "$fh/.broken")"
+
+# session-note heals the flags and prints the new text
+expect "session-note prints the new text" "$(want "$F" 1)" "$(note "$fh" "$fh/.claude")"
+expect "session-note leaves the flags right" "true true" "$(flag why) $(flag bro)"
 
 # silence in every other case, and exit 0 in every case
 mkdir -p "$tmp/noskill/skills"

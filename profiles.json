@@ -53,10 +53,6 @@
       "dir": "~/.kiro/steering"
     },
     {
-      "kind": "gemini",
-      "dir": "~/.gemini"
-    },
-    {
       "kind": "other",
       "dir": "~/.config/amp",
       "file": "AGENTS.md"

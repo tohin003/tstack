@@ -7,3 +7,4 @@
 __pycache__/
 *.before-agents-setup
 *.tmp-agents-setup
+/memory/

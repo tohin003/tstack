@@ -1,0 +1,12 @@
+{
+  "description": "Keeps plugins that are rarely used switched off in every account. Turn one on only in the project that needs it, in that project's .claude/settings.local.json.",
+  "targets": {
+    "claude": {
+      "plugins": [
+        {"id": "vercel@claude-plugins-official", "retired": true},
+        {"id": "modern-web-guidance@googlechrome", "retired": true},
+        {"id": "swift-lsp@claude-plugins-official", "retired": true}
+      ]
+    }
+  }
+}

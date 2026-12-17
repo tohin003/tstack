@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""~/.agents/modules/verify/prove: shows that new or changed tests really exercise the change.
+
+    prove [--base REF] [--tests PATH ...] [--timeout SECONDS] -- <command...>
+
+Run it from any folder of a git repository, with the command that runs the tests (one argument
+after `--` goes through the shell as it is; several are quoted and joined). It runs the command
+twice in one clean temporary copy of the base (see run 1 and run 2 below).
+
+  base   --base, else HEAD when the tree has uncommitted changes (untracked files count), else the
+         merge base of HEAD with the remote's default branch (origin/HEAD, else origin/develop,
+         origin/main, origin/master, else main or master).
+  tests  --tests (files or folders), else every file changed since the base, untracked ones
+         included, that looks like a test: a folder named test, tests, __tests__, spec, specs or
+         e2e, or a name like x.test.ts, x.spec.js, test_x.py, x_test.go, XTest.java, XTests.swift.
+  copy   `git worktree add --detach` in a temporary folder outside the repository; the ignored
+         dependency folders that exist in the real checkout (node_modules up to four levels deep,
+         .venv, venv, vendor) are linked in; the command runs in the same relative folder.
+  run 1  in that copy with only the test files copied in: it must FAIL.
+  run 2  in the SAME copy, with the whole change copied in (every file changed since the base,
+         modified, added or untracked, with its mode; files deleted since the base removed): it must
+         PASS. The change is then the only difference between the two runs.
+
+The first line of the output is the verdict, then the last 15 lines of the base run, so a person can
+see why it failed there (for FAILING and the second COULD NOT RUN also the last 20 lines of run 2).
+If run 1 passes, the verdict is NOT PROVEN and run 2 does not happen. If run 2 fails, the command is
+run in the real tree to tell the two cases apart:
+
+  PROVEN                                                      exit 0
+  NOT PROVEN: the tests also pass without the change          exit 1
+  FAILING: the tests fail with the change                     exit 2  (also fails in the real tree)
+  COULD NOT RUN: <why>                                        exit 3  (no tests, not a repository,
+                                                              command not found 126/127, timeout, or
+                                                              the tests pass in the real tree but not
+                                                              in the clean copy: something git ignores
+                                                              is missing there)
+
+The worktree is removed in every case, also after an error, Ctrl-C or SIGTERM. The working tree, the
+index and the stash are never touched.
+
+Limits. The base run sees the real checkout's dependency folders. In a monorepo whose packages link to
+each other through node_modules, or with an editable install in .venv, it can therefore run the
+changed code of a sibling package and say NOT PROVEN wrongly. Read the base output before trusting
+a NOT PROVEN.
+"""
+
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+
+BASE_LINES, REAL_LINES, DEFAULT_TIMEOUT = 15, 20, 540
+TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs", "e2e"}
+TEST_NAME = re.compile(r"\.(test|spec)\.[^.]+$|^test_.+\.py$|_test\.go$|.+Tests?\.(java|swift)$")
+DEP_DIRS = {"node_modules", ".venv", "venv", "vendor"}
+RUNNING = []
+
+
+class CouldNotRun(Exception):
+    pass
+
+
+def git(cwd, *args):
+    """Stdout of git in cwd, or None when it fails."""
+    r = subprocess.run(["git", "-C", cwd] + list(args), capture_output=True, encoding="utf-8", errors="replace")
+    return r.stdout if r.returncode == 0 else None
+
+
+def names(text):
+    return {p for p in (text or "").split("\0") if p}
+
+
+def stop_running(signum, frame):
+    for proc in RUNNING:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    sys.exit(128 + signum)
+
+
+def commit_of(root, ref):
+    return (git(root, "rev-parse", "--verify", "-q", ref + "^{commit}") or "").strip() or None
+
+
+def pick_base(root, given):
+    if given:
+        base = commit_of(root, given)
+        if not base:
+            raise CouldNotRun("unknown base " + given)
+        return base
+    head = commit_of(root, "HEAD")
+    if not head:
+        raise CouldNotRun("the repository has no commit")
+    if (git(root, "status", "--porcelain") or "").strip():
+        return head
+    remote_head = (git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD") or "").strip()
+    for ref in (remote_head, "origin/develop", "origin/main", "origin/master", "main", "master"):
+        base = ref and commit_of(root, ref) and (git(root, "merge-base", "HEAD", ref) or "").strip()
+        if base:
+            return base
+    raise CouldNotRun("no default branch to compare with; pass --base")
+
+
+def looks_like_test(path):
+    parts = path.split("/")
+    return bool(TEST_DIRS.intersection(parts[:-1]) or TEST_NAME.search(parts[-1]))
+
+
+def test_files(root, cwd, base, given):
+    if given:
+        found = names(git(cwd, "ls-files", "-z", "-co", "--exclude-standard", "--full-name", "--", *given))
+    else:
+        found = names(git(root, "diff", "--name-only", "--no-renames", "-z", base, "--")) \
+            | names(git(root, "ls-files", "-z", "--others", "--exclude-standard"))
+        found = {f for f in found if looks_like_test(f)}
+    return sorted(f for f in found if os.path.isfile(os.path.join(root, f)))
+
+
+def link_dependencies(root, wt):
+    """Link the ignored dependency folders of the real checkout into the worktree."""
+    ignored = names(git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"))
+    for rel in sorted(i.rstrip("/") for i in ignored if i.endswith("/")):
+        parts = rel.split("/")
+        dest = os.path.join(wt, rel)
+        if parts[-1] in DEP_DIRS and len(parts) <= 4 and not os.path.lexists(dest):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            os.symlink(os.path.join(root, rel), dest)
+
+
+def changed_files(root, base):
+    """(files to copy, files to delete): every change since the base, untracked files included."""
+    found = names(git(root, "diff", "--name-only", "--no-renames", "-z", base, "--")) \
+        | names(git(root, "ls-files", "-z", "--others", "--exclude-standard"))
+    present = {f for f in found if os.path.lexists(os.path.join(root, f))}
+    return sorted(present), sorted(found - present)
+
+
+def copy_in(root, wt, files):
+    for f in files:
+        src, dest = os.path.join(root, f), os.path.join(wt, f)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if os.path.lexists(dest):
+            os.unlink(dest)
+        if os.path.islink(src):
+            os.symlink(os.readlink(src), dest)
+        elif os.path.isfile(src):
+            shutil.copy2(src, dest)
+
+
+def run(command, folder, timeout):
+    """(exit code, last lines), the exit code None on a timeout."""
+    with tempfile.TemporaryFile() as out:
+        try:
+            proc = subprocess.Popen(command, shell=True, cwd=folder, env=dict(os.environ, CI="1"),
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+        except OSError as err:
+            return 127, [str(err)]
+        RUNNING.append(proc)
+        try:
+            rc = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            rc = None
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.wait()
+            RUNNING.remove(proc)
+        out.seek(0, 2)
+        out.seek(max(0, out.tell() - 65536))
+        return rc, out.read().decode("utf-8", "replace").splitlines()[-REAL_LINES:]
+
+
+def checked_run(label, command, folder, timeout):
+    print("Running in %s: %s" % (label, folder), file=sys.stderr, flush=True)
+    rc, lines = run(command, folder, timeout)
+    if rc is None:
+        raise CouldNotRun("the command timed out after %g s %s" % (timeout, label))
+    if rc in (126, 127):
+        raise CouldNotRun("the command was not found or not executable (exit %d) %s" % (rc, label))
+    return rc, lines
+
+
+def print_verdict(text, code, *sections):
+    print(text)
+    for title, lines in sections:
+        print("\n--- %s: last %d lines ---" % (title, len(lines)))
+        print("\n".join(lines))
+    return code
+
+
+def drop_own_entry(root, wt):
+    """Delete only the .git/worktrees entry whose gitdir file points into wt; others stay."""
+    common = subprocess.run(["git", "-C", root, "rev-parse", "--git-common-dir"], capture_output=True,
+                            encoding="utf-8", errors="replace").stdout.strip()
+    base = os.path.join(root, common, "worktrees")
+    for name in os.listdir(base) if os.path.isdir(base) else []:
+        try:
+            with open(os.path.join(base, name, "gitdir"), encoding="utf-8") as fh:
+                target = os.path.realpath(os.path.dirname(fh.read().strip()))
+        except OSError:
+            continue
+        if target == os.path.realpath(wt):
+            shutil.rmtree(os.path.join(base, name), ignore_errors=True)
+
+
+def prove(args, command):
+    cwd = os.getcwd()
+    root = (git(cwd, "rev-parse", "--show-toplevel") or "").strip()
+    if not root:
+        raise CouldNotRun("not a git repository")
+    rel = os.path.relpath(os.path.realpath(cwd), os.path.realpath(root))
+    base = pick_base(root, args["base"])
+    tests = test_files(root, cwd, base, args["tests"])
+    if not tests:
+        raise CouldNotRun("no test files changed since %s (name them with --tests)" % base[:10])
+    print("Tests: %s (base %s)" % (", ".join(tests), base[:10]), file=sys.stderr, flush=True)
+
+    tmp = tempfile.mkdtemp(prefix="prove-")
+    wt = os.path.join(tmp, "base")
+    try:
+        added = subprocess.run(["git", "-C", root, "worktree", "add", "--detach", wt, base],
+                               capture_output=True, encoding="utf-8", errors="replace")
+        if added.returncode:
+            raise CouldNotRun("git worktree add failed: " + added.stderr.strip())
+        copy_in(root, wt, tests)
+        link_dependencies(root, wt)
+        folder = os.path.normpath(os.path.join(wt, rel))
+        os.makedirs(folder, exist_ok=True)
+        base_rc, base_lines = checked_run("the base", command, folder, args["timeout"])
+        base_part = ("base run (exit %d)" % base_rc, base_lines[-BASE_LINES:])
+        if base_rc == 0:
+            return print_verdict("NOT PROVEN: the tests also pass without the change", 1, base_part)
+        files, deleted = changed_files(root, base)
+        for f in deleted:
+            p = os.path.join(wt, f)
+            if os.path.lexists(p):
+                os.unlink(p)
+        copy_in(root, wt, files)
+        os.makedirs(folder, exist_ok=True)
+        change_rc, change_lines = checked_run("the same copy with the change", command, folder, args["timeout"])
+    finally:
+        for dirpath, dirnames, _ in os.walk(wt):  # unlink the dependency links before git removes the tree
+            for d in list(dirnames):
+                if os.path.islink(os.path.join(dirpath, d)):
+                    os.unlink(os.path.join(dirpath, d))
+                    dirnames.remove(d)
+        removed = subprocess.run(["git", "-C", root, "worktree", "remove", "--force", wt], capture_output=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+        if removed.returncode:
+            drop_own_entry(root, wt)
+
+    change_part = ("run 2, same copy with the change (exit %d)" % change_rc, change_lines)
+    if change_rc:
+        real_rc, _ = checked_run("the real tree", command, cwd, args["timeout"])
+        if real_rc:
+            return print_verdict("FAILING: the tests fail with the change", 2, base_part, change_part)
+        return print_verdict("COULD NOT RUN: the tests pass in your tree but not in a clean copy of it, "
+                             "so something git ignores is missing there", 3, base_part, change_part)
+    return print_verdict("PROVEN: the tests fail without the change and pass with it", 0, base_part)
+
+
+def main(argv):
+    argv = list(argv)
+    command = argv[argv.index("--") + 1:] if "--" in argv else []
+    argv = argv[:argv.index("--")] if "--" in argv else argv
+    args = {"base": None, "tests": [], "timeout": DEFAULT_TIMEOUT}
+    try:
+        while argv:
+            flag = argv.pop(0)
+            if flag == "--base":
+                args["base"] = argv.pop(0)
+            elif flag == "--timeout":
+                args["timeout"] = float(argv.pop(0))
+            elif flag == "--tests":
+                while argv and not argv[0].startswith("--"):
+                    args["tests"].append(argv.pop(0))
+            else:
+                raise ValueError(flag)
+    except (IndexError, ValueError):
+        command = []
+    if not command:
+        return print_verdict("COULD NOT RUN: usage: prove [--base REF] [--tests PATH ...] [--timeout SECONDS] "
+                             "-- <command...>", 3)
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, stop_running)
+    try:
+        return prove(args, command[0] if len(command) == 1 else " ".join(shlex.quote(c) for c in command))
+    except CouldNotRun as err:
+        return print_verdict("COULD NOT RUN: %s" % err, 3)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

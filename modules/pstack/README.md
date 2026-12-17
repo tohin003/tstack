@@ -1,8 +1,9 @@
 # pstack in tstack
 
 pstack is Lauren Tan's set of agent skills (she is "poteto" on GitHub and X). tstack installs her
-own build of it and changes none of its text. This file says where it comes from, how that was
-checked, what her workflow is in her own words, and where each part of it lives in tstack.
+own build of it and changes one line in six of its skills: `disable-model-invocation` (see "Finding
+it"). This file says where it comes from, how that was checked, what her
+workflow is in her own words, and where each part of it lives in tstack.
 
 ## Where it comes from
 
@@ -30,16 +31,22 @@ To check again, and before moving to a newer commit:
 git clone --depth 1 --filter=blob:none --sparse https://github.com/cursor/plugins /tmp/cp
 git -C /tmp/cp sparse-checkout set pstack harness
 diff -rq /tmp/cp/pstack/skills /tmp/cp/harness/pstack/claude-code/skills        # original against her Claude Code build
-diff -rq /tmp/cp/harness/pstack/claude-code <profile>/plugins/cache/cursor-plugins/pstack/<version>   # her build against what is installed
+diff -rq /tmp/cp/harness/pstack/claude-code <profile>/plugins/cache/cursor-plugins/pstack/<version>   # her build against what is installed: only SKILL.md files differ, in their disable-model-invocation line
 gh api --paginate "repos/cursor/plugins/commits?path=pstack&per_page=100" --jq '.[].author.login' | sort | uniq -c
 ```
 
 ## How tstack runs it
 
-- **Finding it.** All her skills but `setup-pstack` load only from a slash command
-  (`/pstack:poteto-mode`), not through the Skill tool. The session-start note (`session-note.sh`) prints the installed folder, and tells
-  the agent to read the adapter once and then `skills/poteto-mode/SKILL.md` for any task that is
-  not small. She types `/poteto-mode` at the start of a task; tstack points every session at it.
+- **Finding it.** Her build marks every skill but `setup-pstack` with
+  `disable-model-invocation: true`, so only a slash command (`/pstack:poteto-mode`) could start
+  one. tstack sets that line to false for the six names in `model-started.txt`, so the agent can
+  start those through the Skill tool when a task fits, and leaves the other 53 to the user. All 59
+  together cost every session about 12,000 characters of descriptions, and the big ones start panels
+  of agents. `skill-flags` writes the flags into each Claude Code profile's installed copy; `setup
+  apply` and every session start run it, so a plugin update is put right by itself.
+  The session-start note (`session-note.sh`) prints the installed folder. She types `/poteto-mode`
+  at the start of a task. In tstack the user decides that too: the agreement's own seven steps are
+  the everyday way, and her full workflow is for a task the user wants run that way.
 - **Models.** pstack reads `rules/pstack-models.md` in the profile. tstack links that name to
   `models.pinned.md` (or `models.inherit.md` for an account with one model). The sheet keeps the
   agreement's tiers. Her own defaults are `opus xhigh` for code, prose and judgment, `opus high`
@@ -87,6 +94,10 @@ copy her blindly and to make their own version [S3].
 
 ## Where tstack differs, on purpose
 
+- **Review.** Her playbooks hand each fix round to a fresh agent and loop until the reviewer is
+  satisfied. Measured here in December 2026, the fixes cost about twice what the reviews did, and
+  second reviews still said "fix first" 20 times in 33. So tstack reviews once, on risk, and a
+  finding comes back as a failing test.
 - **Cost.** She runs Opus at `xhigh` for code, prose and judgment. tstack gives each slice to the
   cheapest worker that can do it well, and sets the effort by how hard the slice is, from `low` up.
 - **The top level.** Her rule stops every role at `xhigh`. tstack allows `max` after `xhigh` failed

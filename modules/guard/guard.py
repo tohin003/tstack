@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """~/.agents/modules/guard/guard.py: refuses, or asks the human about, shell commands the agreement forbids.
 
-Hook for the command and file-read tools of four coding agents; the DIALECTS table in this file says,
+Hook for the command and file-read tools of three coding agents; the DIALECTS table in this file says,
 for each, where the command and the path sit in the JSON on stdin and how a refusal and an ask are
 printed. The agent is chosen by one flag, and an unknown flag is ignored:
   (none) Claude Code, PreToolUse. {"tool_name": "Bash", "tool_input": {"command": "..."}, "cwd": "..."};
@@ -13,10 +13,6 @@ printed. The agent is chosen by one flag, and an unknown flag is ignored:
   --codex  Codex, PreToolUse: the same input and refusal. Codex cannot ask, and the guard keeps no memory
          of a yes, so an ask becomes a refusal that tells the agent to give the user the exact command
          to run in their own terminal.
-  --gemini Gemini CLI, BeforeTool. {"tool_name": "run_shell_command", "tool_input": {"command": "...",
-         "dir_path": "..."}, "cwd": "..."}; a dir_path is the folder the command is checked in.
-         "read_file" ({"file_path": "..."}) is the file read. Refuse: stderr and exit 2. Ask: exit 0
-         and {"decision": "ask", "systemMessage": "..."} (the CLI's source handles "ask"; its docs do not list it).
   --agy    Antigravity CLI, PreToolUse. {"toolCall": {"name": "run_command", "args": {"CommandLine":
          "..."}}, "cwd": "..."}; args.Cwd, when sent, is the folder the command is checked in. "read_file" (args.Path) and "view_file" (args.AbsolutePath) read a
          file. Always exit 0 with JSON on stdout: refuse {"decision": "deny", "reason": "..."}, ask
@@ -542,11 +538,6 @@ DIALECTS = {
         "ask": lambda what: to_stdout({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
                                                               "permissionDecisionReason": human_reason(what)}})},
     "--codex": {"tool": ("tool_name",), "tools": CLAUDE_TOOLS, "refuse": to_stderr, "ask": codex_ask},
-    "--gemini": {
-        "tool": ("tool_name",), "refuse": to_stderr,
-        "tools": {"run_shell_command": (SHELL, (("tool_input", "command"),), ("tool_input", "dir_path")),
-                  "read_file": (READ, (("tool_input", "file_path"),), None)},
-        "ask": lambda what: to_stdout({"decision": "ask", "systemMessage": human_reason(what)})},
     "--agy": {
         "tool": ("toolCall", "name"),
         "tools": {"run_command": (SHELL, (("toolCall", "args", "CommandLine"),), ("toolCall", "args", "Cwd")),

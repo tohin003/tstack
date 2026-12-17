@@ -2,7 +2,7 @@
 name: verifier
 description: Runs the project's checks with the shared verify command and brings back evidence, so the lead's context stays clean. Never edits code. Returns a table of check, command and result, the tail of each failing check, which failures belong to the change, and what could not be verified here.
 model: sonnet
-effort: medium
+effort: low
 disallowedTools: Write, Edit, NotebookEdit, Agent
 ---
 

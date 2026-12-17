@@ -1,8 +1,8 @@
 # tstack: the shared agent setup
 
-tstack is the name for everything in `~/.agents`: one working agreement, an advisor session with
-six worker and review roles, a command guard, a verify runner with a stop gate, a lessons log,
-pstack and Truthstone, shared by every coding-agent profile on this machine. "Change X in tstack" means: edit the module that holds X, as
+tstack is the name for everything in `~/.agents`: one working agreement, a lead session with
+six worker and review roles, a command guard, a verify runner with a stop gate, one memory for all
+accounts, a lessons log, pstack and Truthstone, shared by every coding-agent profile on this machine. "Change X in tstack" means: edit the module that holds X, as
 this file describes, then run `~/.agents/setup check`. It is built from modules. Each module is one folder under `modules/`; remove the folder or switch it off and
 everything it added to your profiles goes with it.
 
@@ -24,14 +24,16 @@ A project's own setup, where there is one, always wins over this one.
 |---|---|
 | `agreement` | `AGENTS.md`, the working agreement, and `CLAUDE.md`, which says how Claude Code carries it out. Loaded by every tool. |
 | `roles` | `builder`, `builder-fast`, `builder-light`, `reviewer`, `verifier` and `coordinator` as subagents for Claude Code (Codex gets `builder`, `reviewer` and `verifier`). The model and effort in a role's file are only what runs when a call names none. |
-| `advisor` | The session the user talks to is the advisor; workers write the code. A worker sheet (the model by the kind of work, the effort from `low` to `max` by how hard the slice is, and the rules for a tree of workers) loaded into Claude's `CLAUDE.md`, and a gate that refuses the advisor's own code edits past a few lines in one file. Off for one session with `AGENTS_ADVISOR=off`, for one project with a `.agents/advisor-off` file; a project with its own guard (`scripts/agent/guard-bash.py`) is skipped. |
+| `advisor` | The session the user talks to is the lead (the advisor); workers write the code. A worker sheet (how to stay free for the user, which worker, model and effort, when a second lead is worth it) loaded into Claude's `CLAUDE.md`, and a gate that refuses the lead's own code edits past a few lines in one file. A T3 Code `delegate_task` worker may write when its brief starts with `Role: builder`, `builder-fast` or `builder-light`. Off for one session with `AGENTS_ADVISOR=off`, for one project with a `.agents/advisor-off` file; a project with its own guard (`scripts/agent/guard-bash.py`) is skipped. |
 | `guard` | A hook that refuses, or asks you about, shell commands the agreement forbids, and refuses printing or reading a secret file (`.env`, key files, `.netrc`). Its rules are data in `rules.json`; a project adds its own in `.agents/guard.json`. |
-| `verify` | `modules/verify/verify` runs a project's checks and records the result for the exact tree. The stop gate reads that record. A project lists its checks in `.agents/checks`; without that file `verify` finds them for Node, Python, Rust, Go, Swift, Gradle, Maven, .NET, Dart and Flutter, Ruby, PHP, Elixir and Makefiles, at the root, or else in the subfolders your changes are in. |
-| `lessons` | `LESSONS.md`, a session-start reminder when lessons wait, and the `agent-retro` skill. |
-| `pstack` | Lauren Tan's pstack: her own Claude Code build from `cursor/plugins`, held at one commit, with its role models set to the agreement's tiers and a session-start note that says where its files are. Codex gets the community port `michael-denyer/pstack-claude`, because the original has no Codex build. `modules/pstack/README.md` says how this was checked, what her workflow is and where tstack carries it. |
+| `verify` | `modules/verify/verify` runs a project's checks and records the result for the exact tree; a tree that passed in the last hour is not checked again (`--force` does). The stop gate reads that record. `modules/verify/prove -- <test command>` shows that new tests fail without the change and pass with it, in a clean copy. A project lists its checks in `.agents/checks`; without that file `verify` finds them for Node, Python, Rust, Go, Swift, Gradle, Maven, .NET, Dart and Flutter, Ruby, PHP, Elixir and Makefiles, at the root, or else in the subfolders your changes are in. |
+| `memory` | One memory folder per project for every Claude Code account, in `~/.agents/memory/` (git ignores it). A session-start note with the branch's NOW note, and the `handoff` skill that writes it. `modules/memory/memory.py last` shows the last session's requests and report from any account. |
+| `lessons` | `LESSONS.md`, a session-start reminder when lessons wait, and the `agent-retro` skill. In the public repository the log is empty: `modules/lessons/README.md` says how to build your own. |
+| `pstack` | Lauren Tan's pstack: her own Claude Code build from `cursor/plugins`, held at one commit, with its role models set to the agreement's tiers and a session-start note that says where its files are. Six of its skills start by themselves (`modules/pstack/model-started.txt`); the user starts the rest. Codex gets the community port `michael-denyer/pstack-claude`, because the original has no Codex build. `modules/pstack/SKILLS.md` says in plain words what each skill is for. `modules/pstack/README.md` says how this was checked, what her workflow is and where tstack carries it. |
 | `truthstone` | The Truthstone plugin (AgentGuard under its current name). Switched off in this repository: `setup enable truthstone` turns it on. |
+| `lean` | Keeps plugins that are rarely used switched off in every account: Vercel, modern-web-guidance, swift-lsp. Turn one on where it is needed, in that project's `.claude/settings.local.json`: `{"enabledPlugins": {"vercel@claude-plugins-official": true}}`. |
 | `code-graph` | Refreshes a project's code-review-graph after each edit. |
-| `project-setup` | The `agent-project-setup` skill, which gives a project its own layer. |
+| `project-setup` | The `agent-project-setup` skill, which gives a project its own layer. The user starts it. |
 
 Folders in `skills/` were installed by other tools and are not part of this setup.
 `~/.agents/LESSONS.md` is a link to the log in `modules/lessons/`, kept for sessions that learned
@@ -39,12 +41,11 @@ the older path. `~/.agents/AGENTS.md` is a link to the agreement, for tools that
 
 ## Which tool gets what
 
-| Tool | `kind` in `profiles.json` | Agreement | Guard, stop gate, session notes | Roles | The two skills |
+| Tool | `kind` in `profiles.json` | Agreement | Guard, stop gate, session notes | Roles | The three skills |
 |---|---|---|---|---|---|
 | Claude Code | `claude` | yes | yes, plus the advisor gate | six | yes |
 | Codex | `codex` | yes | yes | three | yes |
-| Gemini CLI | `gemini` | yes | yes | no | yes |
-| Antigravity | `antigravity` | yes | yes, in its CLI | no | its CLI reads Gemini's |
+| Antigravity | `antigravity` | yes | yes, in its CLI | no | yes, in `~/.gemini/config/skills/` |
 | OpenCode | `opencode` | yes | no | no | no |
 | Kiro | `kiro` | yes | no | no | no |
 | Amp, Copilot CLI, Goose, Qwen Code, Windsurf, Cline, Roo Code | `other` | yes | no | no | no |
@@ -78,7 +79,7 @@ profile. `setup` is the only thing that touches a profile.
       "plugins": [{"id": "pstack@cursor-plugins", "source": "owner/repo", "ref": "<commit>"}],
       "settings_lists": [{"key": "claudeMdExcludes", "value": "~/.claude/CLAUDE.md", "not_default": true}]
     },
-    "codex": {}, "gemini": {}, "antigravity": {}, "opencode": {}, "kiro": {}, "other": {}
+    "codex": {}, "antigravity": {}, "opencode": {}, "kiro": {}, "other": {}
   }
 }
 ```
@@ -91,11 +92,11 @@ profile. `setup` is the only thing that touches a profile.
   that is not ours.
 - **`lines`** make sure a file in the profile holds one exact line. The line must start with
   `@~/.agents/modules/`.
-- **`hooks`** run a file from the module at a hook event. For Claude Code and Gemini CLI the entry
+- **`hooks`** run a file from the module at a hook event. For Claude Code the entry
   goes into the profile's `settings.json`. For Codex and Antigravity all enabled modules' entries are
   written to one file under `.generated/`, and the profile's `hooks.json` links to it. `timeout` is
-  in seconds here; `setup` writes it in the unit the tool wants. Each tool names its own events and
-  tools, and a hook script is told whose format to speak by a flag in `args` (`--codex`, `--gemini`,
+  in seconds. Each tool names its own events and
+  tools, and a hook script is told whose format to speak by a flag in `args` (`--codex`,
   `--agy`; none means Claude Code). Every hook command is built the same way and allows the action
   when the file or its interpreter is missing.
 - **`plugins`** name a plugin the module needs. `setup apply` turns the plugin on where it is
@@ -103,15 +104,15 @@ profile. `setup` is the only thing that touches a profile.
   Switching the module off turns the plugin off without uninstalling it. An entry with
   `"retired": true` names a plugin this setup used to install: it is switched off wherever it is
   still installed, and never installed again.
-- **`settings_lists`** make sure a list in a Claude or Gemini `settings.json` holds a value. A
-  dotted `key` (`context.fileName`) is a path into nested objects. `default` is the tool's own value
+- **`settings_lists`** make sure a list in a Claude `settings.json` holds a value. A
+  dotted `key` is a path into nested objects. `default` is the tool's own value
   when the key is missing: the list starts from it, and when taking our value out leaves only the
   default, the key is removed. With `not_default` the entry skips the profile marked `default` in
   `profiles.json`.
 - **`{variant}`** in `from` and `text` becomes the profile's `variant` (`pinned` or `inherit`).
   **`{file}`** in `to` becomes the profile's `file`.
 
-`profiles.json` lists the profiles: `kind` (`claude`, `codex`, `gemini`, `antigravity`, `opencode`,
+`profiles.json` lists the profiles: `kind` (`claude`, `codex`, `antigravity`, `opencode`,
 `kiro`, `other`), `dir`, for Claude a `variant`, and for `other` a `file`. `inherit` is for an
 account that may use one model only: its roles run on the session's model. `skip` names modules a
 profile leaves out. A profile whose folder does not exist is ignored, so the file can list tools
@@ -153,13 +154,21 @@ time `setup` changes a `settings.json` or a Codex `config.toml` it keeps a copy 
   project: `secrets` in its `.agents/guard.json`.
 - **Check tstack itself.** `~/.agents/modules/verify/verify` from `~/.agents` runs every module's
   test and the setup self-test (`.agents/checks`).
+- **Send a change to GitHub.** When the user asks: commit, `git push` (that is the private
+  repository), then `~/.agents/publish "<message>"` for the public one. Never push a branch to
+  `public` by hand and never merge the two: the lessons would travel along in the history.
 - **Add a module.** Make a folder with a `module.json`, then `setup apply`. Do not give a skill the
   name of a project skill: in Claude Code a personal skill hides a project skill.
+- **Let another pstack skill start by itself, or stop one.** Edit `modules/pstack/model-started.txt`,
+  then `setup apply`. Every name there puts its description into every session.
+- **Undo the shared memory.** `setup disable memory` first, or the next session links it again. Then,
+  per account and project, remove the link `projects/<project>/memory` and rename the old folder
+  beside it, `memory.before-shared`, back. Delete those old folders when you no longer want them.
 - **Change pstack's role models.** Edit `modules/pstack/models.pinned.md`. Do not run
   `/pstack:setup-pstack`: from any account it writes `~/.claude/rules/pstack-models.md`, which is a
   link to that file.
 - **Move pstack to a newer version.** Compare first with the commands in `modules/pstack/README.md`,
-  then follow the next entry.
+  then follow the next entry. `setup apply` and the next session set its skill flags again.
 - **Move a plugin to a newer version.** Read the changes, set the new commit as `ref` in the
   module's `module.json`, then remove the plugin's marketplace in each profile and run
   `setup install-plugins`.
@@ -167,8 +176,16 @@ time `setup` changes a `settings.json` or a Codex `config.toml` it keeps a copy 
 
 ## Another machine
 
-`~/.agents` is a git repository, kept in the private repo `github.com/tohin003/tstack`. `skills/`,
-`.skill-lock.json` and `.generated/` stay out of it (see `.gitignore`).
+`~/.agents` is a git repository with two homes on GitHub:
+
+| Remote | Repository | What it has |
+|---|---|---|
+| `origin` | `tohin003/tstack-private` (private) | everything, the author's lessons log included |
+| `public` | `tohin003/tstack` (public) | everything but the lessons, as one snapshot per update |
+
+`skills/`, `.skill-lock.json`, `.generated/` and `memory/` are in neither (see `.gitignore`), so the
+shared memory is on this machine only and has no backup there. The author's own machines clone
+`tstack-private`; everyone else clones the public one:
 
 ```bash
 git clone https://github.com/tohin003/tstack.git ~/.agents   # needs git, python3 3.9+, a GitHub login
@@ -205,13 +222,10 @@ retired plugin is switched off all the same, so run `setup install-plugins` agai
 - A secret is known by its file name (`.env`, `*.pem`, `*.key`, `credentials.json` and the rest of
   `secrets` in `modules/guard/rules.json`). A harmless file with such a name is refused too; names
   ending in `.example`, `.sample`, `.template` or `.dist` are let through.
-- Gemini CLI is told to read `AGENTS.md` through `context.fileName` in its `settings.json`. If you
-  had put `"AGENTS.md"` there yourself, `setup disable agreement` takes it out; and a `fileName`
-  that is one string, not a list, is reported and left alone.
 - An Antigravity `hooks.json` that is not ours is reported and left alone, so tstack's hooks do not
   run there until you move it away.
 - Without a verify record, the stop gate reads the transcript, which only Claude Code provides. In
-  Codex, Gemini CLI and Antigravity it then goes by the git state alone and may ask once even
+  Codex and Antigravity it then goes by the git state alone and may ask once even
   though a check ran.
 - In Codex the reviewer and verifier are read-only by instruction only.
 - A Codex home that already has its own `AGENTS.md` gets the agreement as `AGENTS.override.md`.
@@ -220,8 +234,6 @@ retired plugin is switched off all the same, so run `setup install-plugins` agai
   hand. To keep one off in a single profile, name the module in that profile's `skip`.
 - What each tool gets is in "Which tool gets what". The roles and the advisor gate need subagents
   and exist only where that table says.
-- Gemini CLI's "ask the human" answer is in its code but not in its hook documentation, so a
-  Gemini update could turn the guard's asks there into plain allows. Its refusals are documented.
 - Truthstone acts only inside a git repository, and only in Claude Code and Codex.
 - A worker can start workers of its own only in Claude Code, and tstack uses one layer of that:
   the session may start a `coordinator`, and none of tstack's other roles can start anyone
@@ -232,13 +244,21 @@ retired plugin is switched off all the same, so run `setup install-plugins` agai
   `settings.json`; tstack does not set it. Every agent pays for its whole starting context again,
   about 49,000 tokens on this machine in December 2026, and each layer loses detail, so the
   worker sheet keeps the shape flat unless one large part needs a coordinator.
-- Nothing checks the effort or the model a lead picks for a worker, or counts its retries. The
-  worker sheet's tables and its stop after two failed retries are instructions, and Claude Code
+- Nothing checks the effort or the model a lead picks for a worker, or counts its retries or its
+  reviews. The worker sheet and "Review once" in the agreement are instructions, and Claude Code
   quietly lowers a level the model or an organization cap does not allow.
-- The original pstack was written for Cursor. In Claude Code all its skills but `setup-pstack` load
-  from a slash command or by path, not through the Skill tool, and a step that needs a Cursor-only
+- `prove` links the real checkout's dependency folders into its clean copy. In a monorepo whose
+  packages reach each other through `node_modules` it can therefore say NOT PROVEN wrongly.
+- The shared memory covers projects in the home folder that are not in a hidden folder. T3 Code's
+  scratch threads (`~/.t3/scratch/`) keep a memory per account. Codex does not load the memory by
+  itself: its session note tells it where to read.
+- The session that opens a project for the very first time in any account gets its memory linked at
+  its next start.
+- The original pstack was written for Cursor. In Claude Code a step that needs a Cursor-only
   feature (`/deslop`, `control-ui`, Bugbot, Automations) is skipped with a line in the reply. The
   community port in Codex differs from the original in about a fifth of its files.
+- The pstack skill flags are set in each Claude Code profile's installed copy. After an update they
+  are wrong for one session: that session's start note puts them right for the next.
 - The advisor gate is Claude Code only. It sees the file tools, not the shell, and charges an edit
-  before it runs, so a failed edit still counts. A T3 Code `delegate_task` child on a Claude target
-  is a top-level session, so the gate treats it as an advisor too.
+  before it runs, so a failed edit still counts. A T3 Code `delegate_task` child is a top-level
+  session: without a `Role: builder...` first line in its brief the gate treats it as a lead.

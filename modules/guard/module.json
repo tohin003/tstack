@@ -24,17 +24,6 @@
         }
       ]
     },
-    "gemini": {
-      "hooks": [
-        {
-          "event": "BeforeTool",
-          "matcher": "^(run_shell_command|read_file)$",
-          "run": "guard.py",
-          "args": "--gemini",
-          "timeout": 10
-        }
-      ]
-    },
     "antigravity": {
       "hooks": [
         {

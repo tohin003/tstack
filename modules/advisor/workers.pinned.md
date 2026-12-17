@@ -1,100 +1,77 @@
-# Advisor and workers
+# Starting workers from Claude Code
 
-The session the user talks to runs on the model the user chose. It is the **advisor**: it reads,
-plans, writes each brief, picks the worker, model and effort, reads the worker's diff, runs
-`verify`, sends the diff to the reviewer and reports. **Workers** write the code: role subagents
-started with the Agent tool. The advisor writes code itself only for a few lines in one file; the
-advisor gate (a PreToolUse hook) stops it beyond that. Workers are not gated.
+`AGENTS.md` ("The lead and the workers") says who does what. This sheet says how. The session the
+user talks to is the lead, also called the **advisor**. The advisor gate (a PreToolUse hook) stops
+its own code edits past a few lines in one file. Workers are not gated.
 
-Every Agent call that starts a worker makes two separate choices and passes both: `model` for the
-kind of work, `effort` for how hard this slice is. The level in a role's own file is only what runs
-when a call names none.
+## Stay free for the user
 
-## The model follows the kind of work
+- **T3 Code.** A slice of more than about two minutes goes to `delegate_task`: it runs in its own
+  thread, the user keeps talking to you, and the result wakes you. Use the Agent tool for a short
+  slice whose result you need now. A `delegate_task` worker starts from nothing, so its brief opens
+  with these two lines (the gate lets that thread write code only when the first names a builder):
 
-Take the cheapest model that can do the slice well. Write the alias, never a version number: an
-alias always means the newest model of its family.
+      Role: builder-fast
+      Read ~/.agents/modules/roles/claude-pinned/builder-fast.md and work by it.
 
-| The slice | Worker | `model` |
-|---|---|---|
-| Mechanical and fully specified: a rename across named files, an exact change already written out in the brief, lint or format fixes, fixtures, small docs | `builder-light` | `haiku` |
-| Well specified, inside one area: a component, tests, a small feature, docs | `builder-fast` | `sonnet` |
-| Crosses modules or carries risk: data and migrations, auth, payments, concurrency, public interfaces | `builder` | `opus` |
-| Review of every non-trivial diff | `reviewer` | `opus` |
-| Running the checks when the advisor's context should stay clean | `verifier` | `sonnet` |
-| One large part whose slices must fit together (see The tree) | `coordinator` | `opus` |
+- **Plain Claude Code.** The Agent tool with `run_in_background: true`.
+- When workers are running, end your turn with one line for each: what it does, on which model. Do
+  not poll.
+- The user's next message is for you, not for the worker. Talk it through, change the plan, then
+  decide for each running slice: leave it, cancel it, or queue what follows. Never pass half an idea
+  on to a running worker.
+- Keep your own context small. Read reports and diffs, not logs. When a part is done, write the NOW
+  note (`handoff`) and suggest a fresh thread for the next part.
 
-## The effort follows how hard the slice is
+## Which worker, model and effort
 
-Rate the slice in front of you, not the role. Any worker can run at any level.
+Pass `model` and `effort` on every call. Write the alias, never a version: it always means the newest
+model of its family. Take the cheapest row that can do the slice well.
 
-| `effort` | The slice looks like this |
-|---|---|
-| `low` | The change is written out in the brief. Nothing is left to decide. |
-| `medium` | A clear goal in one area with an obvious check. The few decisions are easy to undo. |
-| `high` | Several parts that interact, edge cases to find, or a wrong answer that costs a review round. |
-| `xhigh` | Subtle correctness (concurrency, a data migration, auth, money), a cause nobody knows yet, or a design that crosses modules. |
-| `max` | The same slice failed its check at `xhigh`, or a wrong answer is expensive and no cheap check would catch it. Rare, slow and costly: say why in the report. |
+| The slice | Worker | `model` | Start at |
+|---|---|---|---|
+| An exact change written out in the brief, a rename, lint, fixtures | `builder-light` | `haiku` | `low` |
+| Well specified, inside one area. Most fixes that come with a failing test | `builder-fast` | `sonnet` | `medium` |
+| Crosses modules or carries risk: data, auth, payments, concurrency, public interfaces | `builder` | `opus` | `high` |
+| The one review of a risky pull request | `reviewer` | `opus` | `high` |
+| Long, noisy checks; otherwise run `verify` yourself | `verifier` | `sonnet` | `low` |
+| One large part whose slices must fit together | `coordinator` | `opus` | `high` |
 
-- When two levels fit, take the lower. A failed check costs one retry; a level set too high costs
-  on every call. Most slices are `medium` or `high`.
-- A check that fails raises the retry one level, on a fresh worker that gets what was found. After
-  two failed retries of one slice, or a failure at `max`, stop and bring it to the user with what
-  each attempt found.
-- A reviewer runs at `high`, and at `xhigh` when the diff holds a slice rated `xhigh` or above. It
-  runs at `max` only when the `max` row holds for the review itself.
-- pstack's sheet (`rules/pstack-models.md`) gives each of its roles a starting level. Move it by
-  this table in the same way. pstack itself stops at `xhigh`; `max` follows the rule above.
+- **Effort follows the slice, not the role.** `low`: nothing is left to decide. `medium`: a clear goal
+  and an obvious check. `high`: parts that interact, edge cases to find. `xhigh`: nobody knows the
+  cause, or a mistake no test would show. `max`: only when the user asks. When two fit, the lower.
+- **A failed check does not raise the level by itself.** Say what was learned, put the finding and
+  the failing test in the brief, and retry once. Go up in model or effort only when the worker
+  misjudged, not when the brief was wrong. After a second failure stop: question the plan, or bring
+  it to the user with what each attempt found.
+- **A fix after the review** is `builder-fast` at `medium` unless the finding says otherwise. Its
+  brief is the finding, the failing test, the file and lines. You check it by that test and the diff.
+- **Another vendor for the one review.** When `orchestrator_capabilities` offers a strong OpenAI or
+  Google model, give it the review in place of the Claude reviewer (`Role: reviewer`, the same role
+  file): it sees other mistakes and spares this account's limit. One of the two, never both.
 
-## The tree
+## A second lead
 
-The flat shape is the default: this session starts the workers. Every agent pays for its whole
-starting context again and each layer loses detail, so add a layer only when it earns that.
+The flat shape is the default. A `coordinator` leads its own workers for one large part (a feature
+across several areas, one migration) so that its details stay out of this conversation. It costs a
+whole starting context and loses detail on the way up.
 
-- **Use a `coordinator` only for one large part whose slices must fit together**, such as one
-  feature across several areas or one migration. Independent slices need no coordinator. Give it
-  the part's goal, the files its workers own between them, the check for the whole part, and how
-  many workers it may run at once (one, unless you say more).
-- **Only this session starts a coordinator, and a coordinator starts only workers.** tstack's
-  builders, reviewer and verifier cannot start anyone: their files take the Agent tool away. One
-  that finds its slice too large hands it back ("this needs builder", "this needs a coordinator"),
-  and the slice goes out again one tier up, with what it found. Decisions go up, work goes down.
-- **Agent types that are not tstack roles keep the Agent tool** (pstack's `poteto-agent`,
-  `general-purpose`). For them the shape is a rule, not a lock: an agent that a subagent started
-  starts no one.
-- **A coordinator uses this sheet.** It is the advisor of its part: it rates each slice, picks
-  worker, `model` and `effort`, briefs, reads every diff and runs the part's check before it
-  reports up. Where the sheet says to bring something to the user, it reports to this session,
-  and that stop goes to the user as it is: it is not a failed check to retry.
-- **No two agents edit the same file.** A coordinator gives each worker files inside its own
-  share, and only one agent at a time runs a heavy build or test suite in one checkout.
-- **This session still reads the whole diff** and sends it to one `reviewer`. A coordinator's
-  report is a claim like any other.
+- Give it the part's goal, the files its workers own between them, the check for the whole part, and
+  how many workers it may run at once (one, unless you say more). It uses this sheet.
+- Only this session starts one, and it starts only workers. Agent types that are not tstack roles
+  (`pstack:poteto-agent`, `general-purpose`) start no one when a subagent started them.
+- It does not bring in its own review: the one review is yours, on the joined diff.
 
 ## Briefs and checks
 
-- **A brief is a goal and a way to check it, in your own words.** Not a list of skills, and not
-  your theory of the cause: a worker handed a theory returns it confirmed.
-- **One worker first.** Run workers side by side only on slices that each end in their own check,
-  in an area where one worker's output has already held up. Agents you do not trust yet only write
-  slop faster.
-- **Spend on verification.** Ask each worker for evidence you can look at: the command and its
-  output, a screenshot, a recording, a trace. Read that before the prose of its report.
-- **A correction you make twice becomes a check**: a lint rule, a test, a guard rule, a line in
-  `.agents/checks`. Another sentence of instructions is the last resort.
-- **Scripts do the mechanical part.** Where a change repeats, have the worker write the script and
-  hand it back, so the reviewer can run it again.
-- **A second opinion is an extra on top of the `reviewer` role, never in place of it.** It is the
-  same brief on another vendor's model where the harness offers one, otherwise on another model
-  family.
-- **Small changes that can be reverted alone.** Split the work so a person can read each part in
-  one sitting.
-- These seven come from Lauren Tan's practice, whose pstack this setup runs. Her words and the
-  sources are in `~/.agents/modules/pstack/README.md`.
-- A worker's "done" is a claim. The advisor reads the diff and runs `verify` before accepting it.
-- Small review findings go back to a worker (usually `builder-light`), not into the advisor's
-  own edits, once the gate's budget is spent.
-- pstack playbooks delegate through `poteto-agent` on the models in `pstack-models.md`; that is
-  the same split.
-- When the user explicitly asks the advisor to write the code itself and the gate refuses, say so
-  and name the off switches the gate lists. Never work around it.
+- A brief is a goal and a way to check it, in your own words. Not your theory of the cause: a worker
+  handed a theory returns it confirmed. Put the acceptance cases in it, the failures included.
+- About 100 turns is the most a slice should need. Larger: split it.
+- One worker first. Run workers side by side only on slices with their own files and their own
+  check. Only one agent at a time runs a heavy build or test suite in one checkout.
+- Reports stay under 300 words: what changed, the evidence, what is not verified. Detail goes in a
+  file. A "done" is a claim: read the diff before you accept it.
+- A correction you make twice becomes a check: a lint rule, a test, a guard rule, a line in
+  `.agents/checks`. Where a change repeats, have the worker write the script and keep it.
+- When the user asks you to write the code yourself and the gate refuses, say so and name the off
+  switches it lists. Never work around it.

@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """~/.agents/modules/verify/stop-gate.py: asks an agent once to verify code it changed before it finishes.
 
-Stop hook for four coding agents, with the hook JSON on stdin. The agent is chosen by one flag and
+Stop hook for three coding agents, with the hook JSON on stdin. The agent is chosen by one flag and
 an unknown flag is ignored (DIALECTS below holds the three differences):
   (none) or --codex  Claude Code (Stop) and Codex: stdin has `stop_hook_active` and `cwd`; the
                      answer is {"decision": "block", "reason": "..."}; the transcript is read.
-  --gemini           Gemini CLI (AfterAgent): the same input and answer, but its `transcript_path`
-                     is not Claude's format, so it is never read.
   --agy              Antigravity CLI (Stop): stdin has `continuationActive` (true once a stop hook
                      has continued the agent) and `cwd`; the answer is {"decision": "continue",
                      "reason": "..."}; the transcript is never read.
@@ -22,7 +20,7 @@ error.
 
 The transcript is read only in Claude Code's format, where a write is an Edit or Write call or a
 delegated agent that can edit; a file changed through the shell alone is not seen. In any other
-tool (and always with --gemini and --agy) the gate falls back to the git state alone, so it may ask
+tool (and always with --agy) the gate falls back to the git state alone, so it may ask
 once even though a check ran.
 
 The tree's identity, the code-file rule and the file locations come from treestate.py next to this
@@ -45,7 +43,7 @@ except Exception:
 # flag -> (input key that is true once a stop hook already continued the agent, whether the
 # transcript is Claude's format and may be read, the word that makes the agent carry on)
 DIALECTS = {"--claude": ("stop_hook_active", True, "block"), "--codex": ("stop_hook_active", True, "block"),
-            "--gemini": ("stop_hook_active", False, "block"), "--agy": ("continuationActive", False, "continue")}
+            "--agy": ("continuationActive", False, "continue")}
 
 WRITE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 DELEGATE_TOOLS = {"Agent", "Task"}

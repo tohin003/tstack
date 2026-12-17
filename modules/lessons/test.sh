@@ -2,8 +2,8 @@
 # ~/.agents/modules/lessons/test.sh: self-test for session-note.sh.
 #
 # Gives the note a throwaway HOME with a LESSONS.md of known content (the note reads
-# $HOME/.agents/modules/lessons/LESSONS.md) and checks what it prints in the three formats: plain
-# (no flag, --codex, an unknown flag), --gemini and --agy. Touches nothing outside a temporary
+# $HOME/.agents/modules/lessons/LESSONS.md) and checks what it prints in the two formats: plain
+# (no flag, --codex, an unknown flag) and --agy. Touches nothing outside a temporary
 # folder. Prints "N of M lessons cases passed" and exits 0 only when every case passed.
 #   sh ~/.agents/modules/lessons/test.sh
 
@@ -45,13 +45,9 @@ unwrap() { # unwrap <flag>: the line inside the tool's JSON on stdin, after chec
   python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-if sys.argv[1] == "--gemini":
-    assert list(d) == ["hookSpecificOutput"] and list(d["hookSpecificOutput"]) == ["additionalContext"], d
-    print(d["hookSpecificOutput"]["additionalContext"])
-else:
-    assert list(d) == ["injectSteps"] and len(d["injectSteps"]) == 1, d
-    assert list(d["injectSteps"][0]) == ["systemMessage"] and list(d["injectSteps"][0]["systemMessage"]) == ["systemMessage"], d
-    print(d["injectSteps"][0]["systemMessage"]["systemMessage"])' "$1"
+assert list(d) == ["injectSteps"] and len(d["injectSteps"]) == 1, d
+assert list(d["injectSteps"][0]) == ["systemMessage"] and list(d["injectSteps"][0]["systemMessage"]) == ["systemMessage"], d
+print(d["injectSteps"][0]["systemMessage"]["systemMessage"])' "$1"
 }
 
 mkhome one 1
@@ -69,7 +65,7 @@ expect "--codex is plain" "$one" "$(note one --codex)"
 expect "an unknown flag is plain" "$one" "$(note one --nonsense)"
 
 # the tool's JSON
-for f in --gemini --agy; do
+for f in --agy; do
   expect "$f: one lesson waiting" "$one" "$(note one $f | unwrap $f)"
   expect "$f: five lessons add the retro hint" "$five" "$(note five $f | unwrap $f)"
   expect "$f: the output is one line" 1 "$(note five $f | wc -l | tr -d ' ')"
@@ -77,13 +73,13 @@ for f in --gemini --agy; do
 done
 
 # silence when nothing waits (the log of "none" has a promoted line, which never counts), in every format
-for f in "" --codex --gemini --agy; do
+for f in "" --codex --agy; do
   expect "empty inbox prints nothing ($f)" "" "$(note none $f)"
   expect "no log prints nothing ($f)" "" "$(note nolog $f)"
 done
 
 # exits 0 in every case
-for f in "" --gemini --agy; do
+for f in "" --agy; do
   printf '{}' | env HOME="$tmp/five" sh "$NOTE" $f >/dev/null 2>&1
   expect "exits 0 ($f)" 0 $?
   printf '{}' | env HOME="$tmp/nolog" sh "$NOTE" $f >/dev/null 2>&1
@@ -93,7 +89,7 @@ done
 # without python3 the JSON forms print nothing and the plain form still works
 mkdir "$tmp/nopy"
 for tool in awk cat; do ln -s "$(command -v $tool)" "$tmp/nopy/$tool"; done
-for f in --gemini --agy; do
+for f in --agy; do
   expect "$f without python3 prints nothing" "" "$(printf '{}' | env PATH="$tmp/nopy" HOME="$tmp/five" /bin/sh "$NOTE" $f 2>&1)"
 done
 expect "plain without python3 still prints" "$five" "$(printf '{}' | env PATH="$tmp/nopy" HOME="$tmp/five" /bin/sh "$NOTE" 2>&1)"

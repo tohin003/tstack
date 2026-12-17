@@ -12,7 +12,12 @@ stdout ({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecisi
 and exit 0, which blocks the call and tells the model to delegate it to a worker.
 
 It allows without counting when: the call comes from a subagent (the hook JSON has a non-empty
-agent_id, which Claude Code sends only inside a subagent); the environment has AGENTS_ADVISOR=off;
+agent_id, which Claude Code sends only inside a subagent); the session is a delegated worker
+(T3 Code's delegate_task starts a top-level session without agent_id: the first real user message
+of its transcript, read from the first megabyte only, starts with `[T3 Code: the agent in T3 thread "`
+and the first non-empty line after that header line (T3's own `Act as the ... sub-agent` line may come
+first) is `Role: builder`, `Role: builder-fast` or `Role: builder-light`; a coordinator or reviewer role, or a missing, unreadable or broken transcript,
+does not count); the environment has AGENTS_ADVISOR=off;
 there is no session_id; the target is not code; or the project has opted out with a file
 .agents/advisor-off, or has its own guard (scripts/agent/guard-bash.py, the marker guard.py
 follows; an unrelated scripts/agent/ folder does not count), at its root: the git root, or outside
@@ -47,6 +52,9 @@ MAX_LINES = 12
 SOURCE_EXT = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".sh", ".bash", ".zsh", ".go", ".rs",
               ".java", ".kt", ".kts", ".swift", ".rb", ".php", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs",
               ".m", ".mm", ".scala", ".lua", ".pl", ".sql", ".vue", ".svelte", ".dart"}
+T3_HEADER = '[T3 Code: the agent in T3 thread "'
+WORKER_ROLE = re.compile(r"Role: builder(-fast|-light)?([. ]|$)")
+T3_ACT = re.compile(r"Act as the [a-z -]+ sub-agent for this task\.$")
 STATE_DIR = os.path.join(tempfile.gettempdir(), "agents-advisor")
 
 
@@ -84,6 +92,34 @@ def classify(target, cwd):
     return code, base, treestate.repo_root(existing_dir(os.path.join(cwd, "x"))) or cwd
 
 
+def message_text(entry):
+    content = entry.get("message", {}).get("content")
+    if isinstance(content, list):
+        content = "\n".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
+    return content if isinstance(content, str) else ""
+
+
+def is_worker(transcript):
+    """True when the first real user message is a T3 Code delegation that names a builder role."""
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as fh:
+            head = fh.read(1 << 20)  # only the start: a transcript can be tens of megabytes
+        for line in head.splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and entry.get("type") == "user" and not entry.get("isMeta"):
+                lines = message_text(entry).splitlines()
+                rest = [x.strip() for x in lines[1:] if x.strip()]
+                if rest and T3_ACT.match(rest[0]):
+                    rest = rest[1:]
+                return bool(lines and rest and lines[0].startswith(T3_HEADER) and WORKER_ROLE.match(rest[0]))
+    except Exception:
+        pass
+    return False
+
+
 def state_path(session):
     return os.path.join(STATE_DIR, re.sub(r"[^A-Za-z0-9_.-]", "_", session)[:120] + ".json")
 
@@ -114,9 +150,10 @@ def reason(name, files, lines):
         "You are the advisor in this session: code beyond a few lines in one file is written by a worker. "
         "This edit to %s would bring your own code edits this session to %d changed line(s) in %d code file(s); "
         "your budget is %d file and %d lines. Delegate it with the Agent tool to builder-light (Haiku, mechanical "
-        "edits), builder-fast (Sonnet, work inside one area) or builder (Opus, cross-module or risky work), "
-        "passing the effort (and the model, where the worker sheet names one) from the worker sheet, with a brief that gives the goal, the files owned, "
-        "the check to pass and what not to touch; then read the worker's diff and verify it yourself. Do not make "
+        "edits), builder-fast (Sonnet, work inside one area) or builder (Opus, cross-module or risky work); in "
+        "T3 Code a background worker is started with delegate_task and a brief whose first line is "
+        "`Role: builder-fast` (or the role that fits). Pass the effort (and the model, where the worker sheet names one) from the "
+        "worker sheet, with a brief that gives the goal, the files owned, the check to pass and what not to touch; then read the worker's diff and verify it yourself. Do not make "
         "this edit another way (shell, sed, heredoc). If the user asked you in this session to write the code "
         "yourself, tell them the gate stopped you and that it is switched off for a session with the environment "
         "variable AGENTS_ADVISOR=off, for a project with a .agents/advisor-off file, or everywhere with "
@@ -140,6 +177,8 @@ def main():
     code, name, root = classify(target, cwd)
     if not code or os.path.exists(os.path.join(root, ".agents", "advisor-off")) \
             or os.path.isfile(os.path.join(root, "scripts", "agent", "guard-bash.py")):
+        return 0
+    if is_worker(data.get("transcript_path")):
         return 0
     spath = state_path(session)
     files, lines = load(spath)

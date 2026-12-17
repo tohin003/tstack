@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ~/.agents/modules/verify/test.sh: self-test for verify, treestate.py, stop-gate.py and session-note.sh.
-# The stop gate and the note also speak Gemini CLI's and the Antigravity CLI's formats (--gemini, --agy).
+# The stop gate and the note also speak the Antigravity CLI's format (--agy).
 #
 # Builds throwaway repositories under a temporary folder and runs the scripts against them with fake
 # commands (true, false, sleep, sh -c); it never runs a real package manager and touches nothing
@@ -151,7 +151,7 @@ dialect_gate_suite() { # dialect_gate_suite <python> <tag>
   py=$1 tag=$2
   local f key want repo r
   tool Read '{"file_path":"app.py"}' >"$tmp/$tag-dro.jsonl"   # a Claude transcript with no write: Claude would let this stop
-  for f in --gemini --agy; do
+  for f in --agy; do
     key=stop_hook_active want="block decision,reason"
     [ "$f" = --agy ] && key=continuationActive want="continue decision,reason"
     repo="$tmp/dg-$tag$f"; mkrepo "$repo"
@@ -567,22 +567,18 @@ expect "note: nothing when the project has no checks" "" "$(note "$e")"
 expect "note: nothing outside a repository" "" "$(note "$tmp")"
 mkrepo "$nr-own"; mkdir -p "$nr-own/.agents" "$nr-own/scripts/agent"; printf 'true\n' >"$nr-own/.agents/checks"; : >"$nr-own/scripts/agent/session-context.sh"
 
-# The note in the other agents' formats: --gemini and --agy wrap the same line in that tool's JSON;
+# The note in the other agents' formats: --agy wraps the same line in that tool's JSON;
 # --codex and an unknown flag leave it plain.
 dnote() { (cd "$1" && printf '%s' '{"hook":"SessionStart"}' | sh "$NOTE" $2 2>&1); }
 unwrap() { # unwrap <flag>: the line inside the JSON on stdin, after checking the exact keys
   python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-if sys.argv[1] == "--gemini":
-    assert list(d) == ["hookSpecificOutput"] and list(d["hookSpecificOutput"]) == ["additionalContext"], d
-    print(d["hookSpecificOutput"]["additionalContext"])
-else:
-    assert list(d) == ["injectSteps"] and len(d["injectSteps"]) == 1, d
-    assert list(d["injectSteps"][0]) == ["systemMessage"] and list(d["injectSteps"][0]["systemMessage"]) == ["systemMessage"], d
-    print(d["injectSteps"][0]["systemMessage"]["systemMessage"])' "$1"
+assert list(d) == ["injectSteps"] and len(d["injectSteps"]) == 1, d
+assert list(d["injectSteps"][0]) == ["systemMessage"] and list(d["injectSteps"][0]["systemMessage"]) == ["systemMessage"], d
+print(d["injectSteps"][0]["systemMessage"]["systemMessage"])' "$1"
 }
-for f in --gemini --agy; do
+for f in --agy; do
   expect "note $f: the line inside the tool's JSON" "$want" "$(dnote "$nr" $f | unwrap $f)"
   expect "note $f: one line of output" 1 "$(dnote "$nr" $f | wc -l | tr -d ' ')"
   expect "note $f: nothing when the project has no checks" "" "$(dnote "$e" $f)"
@@ -592,11 +588,11 @@ for f in --gemini --agy; do
 done
 expect "note --codex: plain line" "$want" "$(dnote "$nr" --codex)"
 expect "note: an unknown flag leaves the line plain" "$want" "$(dnote "$nr" --nonsense)"
-expect "note --gemini --nonsense: still JSON" "$want" "$(dnote "$nr" "--nonsense --gemini" | unwrap --gemini)"
+expect "note --agy --nonsense: still JSON" "$want" "$(dnote "$nr" "--nonsense --agy" | unwrap --agy)"
 # Antigravity runs hooks from another folder and sends the project folder as cwd on stdin.
-for f in "" --codex --gemini --agy; do
+for f in "" --codex --agy; do
   got=$(cd "$tmp" && printf '{"cwd":"%s"}' "$nr" | sh "$NOTE" $f 2>&1)
-  case $f in --gemini | --agy) got=$(printf '%s' "$got" | unwrap $f) ;; esac
+  case $f in --agy) got=$(printf '%s' "$got" | unwrap $f) ;; esac
   expect "note ${f:-plain}: cwd on stdin names that project's checks, from an unrelated folder" "$want" "$got"
 done
 expect "note: an unusable cwd stays in the current folder" "$want" "$(cd "$nr" && printf '{"cwd":"%s/nope"}' "$tmp" | sh "$NOTE" 2>&1)"
@@ -635,6 +631,199 @@ if [ -n "$child" ]; then
   kill -0 "$child" 2>/dev/null && left=running || left=gone
   expect "verify: a stopped run leaves no check behind" gone "$left"
 fi
+
+# A tree that already passed is not checked again. Each check appends a line to a log outside the repository.
+rr="$tmp/reuse"; mkrepo "$rr"; mkdir -p "$rr/.agents"
+echo "x = 1" >"$rr/app.py"
+rlog="$tmp/reuse.log"
+rrec="$(gitdir_of "$rr")/agent-global/verify.json"
+runs() { wc -l <"$rlog" 2>/dev/null | tr -d ' ' || echo 0; }
+fresh() { printf 'echo ran >>%s\n' "$rlog" >"$rr/.agents/checks"; rm -f "$rlog" "$rrec"; vin "$rr" >/dev/null; }  # one passing run
+retime() { python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); exec(sys.argv[2]); json.dump(d, open(p, "w"))' "$rrec" "$1"; }
+fresh
+expect "reuse: the first run runs the check" 1 "$(runs)"
+out=$(vin "$rr"); rc=$?
+expect "reuse: the same tree again exits 0" 0 $rc
+expect "reuse: the same tree again runs nothing" 1 "$(runs)"
+has "reuse: the line says the checks already passed" "$out" "already passed on this exact tree"
+has "reuse: the line names --force" "$out" "--force"
+py=python3 tag=reuse
+gate allow "the stop gate accepts the record a reused run left" "{\"cwd\":\"$rr\"}"
+vin "$rr" --force >/dev/null
+expect "reuse: --force runs again" 2 "$(runs)"
+fresh; echo "x = 2" >>"$rr/app.py"; vin "$rr" >/dev/null
+expect "reuse: a changed byte runs again" 2 "$(runs)"
+fresh; echo "y = 1" >"$rr/new.py"; vin "$rr" >/dev/null
+expect "reuse: a new untracked file runs again" 2 "$(runs)"
+rm -f "$rr/new.py"
+fresh; printf 'echo ran >>%s\necho other >>%s\n' "$rlog" "$rlog" >"$rr/.agents/checks"; vin "$rr" >/dev/null
+expect "reuse: a changed .agents/checks runs again" 3 "$(runs)"
+printf 'echo ran >>%s; false\n' "$rlog" >"$rr/.agents/checks"; rm -f "$rlog" "$rrec"; vin "$rr" >/dev/null; vin "$rr" >/dev/null
+expect "reuse: a failed record is never reused" 2 "$(runs)"
+fresh; retime 'for c in d["checks"]: del c["command"]'; vin "$rr" >/dev/null
+expect "reuse: an old-format record without commands runs again" 2 "$(runs)"
+fresh; retime 'd["time"] = "2020-01-01T00:00:00+00:00"'; vin "$rr" >/dev/null
+expect "reuse: a record older than 1 hour runs again" 2 "$(runs)"
+fresh; retime 'd["time"] = (__import__("datetime").datetime.now(__import__("datetime").timezone.utc) - __import__("datetime").timedelta(minutes=50)).isoformat(timespec="seconds")'; vin "$rr" >/dev/null
+expect "reuse: a record 50 minutes old is still reused" 1 "$(runs)"
+fresh; retime 'd["time"] = (__import__("datetime").datetime.now(__import__("datetime").timezone.utc) - __import__("datetime").timedelta(minutes=70)).isoformat(timespec="seconds")'; vin "$rr" >/dev/null
+expect "reuse: a record 70 minutes old runs again" 2 "$(runs)"
+fresh; out=$(vin "$rr"); has "reuse: the line says ignored folders are not seen" "$out" "ignored folders"
+# Files the stop gate's identity leaves out must still stop a reuse.
+printf 'doc.md\n.env\n' >/dev/null
+printf '.env\n' >"$rr/.gitignore"; echo a >"$rr/doc.md"; echo K=1 >"$rr/.env"; mkdir -p "$rr/docs"; echo d >"$rr/docs/g.txt"; echo r >"$rr/run.sh"
+git -C "$rr" add -A; git -C "$rr" commit -q -m base2 -- .gitignore doc.md docs run.sh 2>/dev/null
+fresh; vin "$rr" >/dev/null
+expect "reuse: the same tree with docs and ignored files still skips" 1 "$(runs)"
+fresh; echo more >>"$rr/doc.md"; vin "$rr" >/dev/null
+expect "reuse: a changed .md runs again" 2 "$(runs)"; git -C "$rr" checkout -q -- doc.md 2>/dev/null || echo a >"$rr/doc.md"
+fresh; echo n >"$rr/new.txt"; vin "$rr" >/dev/null
+expect "reuse: a new .txt runs again" 2 "$(runs)"; rm -f "$rr/new.txt"
+fresh; echo more >>"$rr/docs/g.txt"; vin "$rr" >/dev/null
+expect "reuse: a changed file under docs/ runs again" 2 "$(runs)"; echo d >"$rr/docs/g.txt"
+fresh; echo K=2 >"$rr/.env"; vin "$rr" >/dev/null
+expect "reuse: a changed ignored .env runs again" 2 "$(runs)"; echo K=1 >"$rr/.env"
+fresh; rm "$rr/doc.md"; vin "$rr" >/dev/null
+expect "reuse: a deleted file runs again" 2 "$(runs)"; echo a >"$rr/doc.md"
+fresh; chmod +x "$rr/run.sh"; vin "$rr" >/dev/null
+expect "reuse: a changed file mode runs again" 2 "$(runs)"; chmod -x "$rr/run.sh"
+fresh; printf 'echo ran >>%s; echo x >>%s/doc.md\n' "$rlog" "$rr" >"$rr/.agents/checks"; rm -f "$rlog" "$rrec"; vin "$rr" >/dev/null; vin "$rr" >/dev/null
+expect "reuse: a check that changes a file is never reused" 2 "$(runs)"
+git -C "$rr" checkout -q -- doc.md 2>/dev/null; rm -f "$rr/docs/g.txt.bak"
+fresh; retime 'd["tree_after"] = "0" * 64'; vin "$rr" >/dev/null
+expect "reuse: a record whose tree after the run differs runs again" 2 "$(runs)"
+fresh; printf 'garbage' >"$rrec"; vin "$rr" >/dev/null
+expect "reuse: an unreadable record runs again" 2 "$(runs)"
+
+# ---- prove: the tests must fail on the base and pass with the change ------------------------------
+
+P="$here/prove"
+export PYTHONDONTWRITEBYTECODE=1
+ptmp="$tmp/ptmp"; mkdir -p "$ptmp"
+pin() { local d=$1; shift; (cd "$d" && TMPDIR="$ptmp" "$P" "$@" 2>/dev/null); }
+pstate() { git -C "$1" status --porcelain; git -C "$1" stash list; git -C "$1" worktree list | wc -l; ls "$ptmp" | wc -l; }
+pcase() { # pcase <label> <exit code> <verdict> <dir> prove-args...: also checks that nothing was left behind
+  local label=$1 want=$2 verdict=$3 dir=$4 before after rc; shift 4
+  before=$(pstate "$dir")
+  POUT=$(pin "$dir" "$@"); rc=$?
+  after=$(pstate "$dir")
+  expect "prove: $label: exit code" "$want" "$rc"
+  expect "prove: $label: the first line is the verdict" "$verdict" "$(printf '%s\n' "$POUT" | head -n 1 | sed 's/:.*//')"
+  expect "prove: $label: status, stash, worktrees and temp folder unchanged" "$before" "$after"
+  expect "prove: $label: one worktree, no temp folder" "1 0" "$(git -C "$dir" worktree list | wc -l | tr -d ' ') $(ls "$ptmp" | wc -l | tr -d ' ')"
+}
+pfix() { # a repository whose HEAD has a buggy add() and no test
+  mkproj "$1"; mkdir -p "$1/tests"
+  printf 'def add(a, b):\n    return a - b\n' >"$1/calc.py"
+  git -C "$1" add -A && git -C "$1" commit -q -m buggy
+}
+pfixed() { printf 'def add(a, b):\n    return a + b\n' >"$1/calc.py"; }
+ptest() { # ptest <file> <good|vacuous|broken>
+  mkdir -p "$(dirname "$1")"
+  case $2 in
+    good) printf 'import os, sys\nsys.path.insert(0, os.getcwd())\nimport calc\nassert calc.add(2, 3) == 5, "add is broken"\n' >"$1" ;;
+    vacuous) printf 'assert 1 + 1 == 2\n' >"$1" ;;
+    broken) printf 'assert False, "always fails"\n' >"$1" ;;
+  esac
+}
+T="python3 tests/test_calc.py"
+
+d="$tmp/prove sp/a repo"; mkdir -p "$(dirname "$d")"; pfix "$d"; pfixed "$d"; ptest "$d/tests/test_calc.py" good
+pcase "a good test for a fix, uncommitted, new untracked test, path with a space" 0 PROVEN "$d" -- python3 tests/test_calc.py
+has "prove: the base run output is shown" "$POUT" "add is broken"
+pcase "the command as one shell string" 0 PROVEN "$d" -- "$T && echo fine"
+pcase "tests named by hand" 0 PROVEN "$d" --tests tests/test_calc.py -- $T
+ptest "$d/tests/test_calc.py" vacuous
+pcase "a test that passes either way" 1 "NOT PROVEN" "$d" -- $T
+ptest "$d/tests/test_calc.py" broken
+pcase "a test that fails either way" 2 FAILING "$d" -- $T
+has "prove: FAILING shows the run with the change" "$POUT" "always fails"
+
+d="$tmp/prove-branch"; pfix "$d"; git -C "$d" checkout -q -b fix; pfixed "$d"; ptest "$d/tests/test_calc.py" good
+git -C "$d" add -A; git -C "$d" commit -q -m fix
+pcase "a change committed on a branch (default branch main, no remote)" 0 PROVEN "$d" -- $T
+pcase "no changed test between HEAD and main" 3 "COULD NOT RUN" "$d" --base HEAD -- $T
+pcase "an explicit base" 0 PROVEN "$d" --base HEAD~1 --tests tests/test_calc.py -- $T
+git -C "$d" checkout -q main
+pcase "on the default branch with a clean tree: no tests" 3 "COULD NOT RUN" "$d" -- $T
+has "prove: says there are no tests" "$POUT" "test"
+
+d="$tmp/prove-origin"; pfix "$tmp/prove-src"; git clone -q "$tmp/prove-src" "$d"
+git -C "$d" checkout -q -b fix; pfixed "$d"; ptest "$d/tests/test_calc.py" good; git -C "$d" add -A; git -C "$d" commit -q -m fix
+pcase "a branch of a clone: the base is origin/HEAD" 0 PROVEN "$d" -- $T
+git -C "$d" commit -q --allow-empty -m "more on top"
+pcase "more commits on top" 0 PROVEN "$d" -- $T
+
+d="$tmp/prove-mono"; mkdir -p "$d/pkg"; pfix "$d/pkg"; rm -rf "$d/pkg/.git"; git init -q -b main "$d"; git -C "$d" add -A; git -C "$d" commit -q -m base
+pfixed "$d/pkg"; ptest "$d/pkg/tests/test_calc.py" good
+pcase "run from a subfolder of the repository" 0 PROVEN "$d/pkg" -- $T
+
+d="$tmp/prove-nf"; pfix "$d"; pfixed "$d"; ptest "$d/tests/test_calc.py" good
+pcase "a command that does not exist" 3 "COULD NOT RUN" "$d" -- no-such-command-xyz
+pcase "a timeout" 3 "COULD NOT RUN" "$d" --timeout 1 -- sleep 30
+(cd "$tmp" && "$P" -- true >/dev/null 2>&1); expect "prove: not a repository exits 3" 3 $?
+(cd "$d" && "$P" >/dev/null 2>&1); expect "prove: no command exits 3" 3 $?
+
+pcase "an unknown base" 3 "COULD NOT RUN" "$d" --base no-such-ref -- $T
+if [ -x /usr/bin/python3 ]; then
+  out=$(cd "$d" && TMPDIR="$ptmp" /usr/bin/python3 "$P" -- $T 2>/dev/null); rc=$?
+  expect "prove: system python" "0 PROVEN" "$rc $(printf '%s' "$out" | head -n 1 | sed 's/:.*//')"
+fi
+
+# which changed files count as tests, and that only they are copied
+d="$tmp/prove-names"; mkproj "$d"; echo "x" >"$d/README.md"; git -C "$d" add -A; git -C "$d" commit -q -m base
+for f in src/app.py src/x.test.ts src/x.spec.js test_y.py pkg/y_test.go src/ZTest.java ios/ZTests.swift __tests__/a.js e2e/b.js spec/c.rb tests/data.json docs/note.md src/contest.py src/latest.js; do
+  mkdir -p "$d/$(dirname "$f")"; echo x >"$d/$f"
+done
+pcase "which files look like tests" 1 "NOT PROVEN" "$d" -- "find . -name .git -prune -o -type f -print | sort"
+for f in src/x.test.ts src/x.spec.js ./test_y.py pkg/y_test.go src/ZTest.java ios/ZTests.swift __tests__/a.js e2e/b.js spec/c.rb tests/data.json; do has "prove: copies $f" "$POUT" "$f"; done
+for f in src/app.py docs/note.md src/contest.py src/latest.js; do lacks "prove: does not copy $f" "$POUT" "$f"; done
+
+# ignored dependency folders are linked into the base
+d="$tmp/prove-deps"; mkproj "$d"; printf 'node_modules/\n.venv/\n' >"$d/.gitignore"; echo x >"$d/README.md"; mkdir -p "$d/web"
+git -C "$d" add -A; git -C "$d" commit -q -m base
+mkdir -p "$d/node_modules" "$d/web/node_modules" "$d/.venv"; : >"$d/node_modules/m"; : >"$d/web/node_modules/m"; : >"$d/.venv/m"
+ptest "$d/tests/test_x.py" vacuous
+pcase "node_modules at two depths and .venv are linked" 1 "NOT PROVEN" "$d" -- "test -f node_modules/m && test -f web/node_modules/m && test -f .venv/m && python3 tests/test_x.py"
+expect "prove: the real dependency folders are untouched" "m m m" "$(ls "$d/node_modules" "$d/web/node_modules" "$d/.venv" | grep -v : | grep . | tr '\n' ' ' | sed 's/ $//')"
+
+# stopping prove removes the worktree and the command it runs
+d="$tmp/prove-kill"; pfix "$d"; pfixed "$d"; ptest "$d/tests/test_calc.py" good
+(cd "$d" && TMPDIR="$ptmp" exec "$P" -- sleep 31.37 >/dev/null 2>&1) &
+ppid=$!
+i=0; while [ $i -lt 50 ] && [ "$(git -C "$d" worktree list | wc -l | tr -d ' ')" != 2 ]; do sleep 0.2; i=$((i + 1)); done
+sleep 0.5
+kill -TERM "$ppid" 2>/dev/null; wait "$ppid" 2>/dev/null; sleep 0.3
+expect "prove: SIGTERM leaves no worktree and no temp folder" "1 0" "$(git -C "$d" worktree list | wc -l | tr -d ' ') $(ls "$ptmp" | wc -l | tr -d ' ')"
+pgrep -f 'sleep 31.37' >/dev/null && left=running || left=gone
+expect "prove: SIGTERM stops the command" gone "$left"
+
+# both runs happen in the same clean copy: the whole change is copied in for the second
+d="$tmp/prove-env"; pfix "$d"; echo ".env" >"$d/.gitignore"; git -C "$d" add -A; git -C "$d" commit -q -m ignore
+pfixed "$d"; ptest "$d/tests/test_calc.py" good; echo secret >"$d/.env"
+pcase "a test that needs an ignored file" 3 "COULD NOT RUN" "$d" -- "test -f .env && $T"
+has "prove: explains the missing ignored file" "$POUT" "git ignores"
+d="$tmp/prove-del"; pfix "$d"; echo old >"$d/old.py"; git -C "$d" add -A; git -C "$d" commit -q -m old
+pfixed "$d"; ptest "$d/tests/test_calc.py" good; rm "$d/old.py"
+pcase "a change that deletes a file" 0 PROVEN "$d" -- "test ! -e old.py && $T"
+d="$tmp/prove-mv"; pfix "$d"; echo old >"$d/old.py"; git -C "$d" add -A; git -C "$d" commit -q -m old
+pfixed "$d"; ptest "$d/tests/test_calc.py" good; git -C "$d" mv old.py new.py
+pcase "a change that renames a file" 0 PROVEN "$d" -- "test ! -e old.py && test -f new.py && $T"
+d="$tmp/prove-sp"; pfix "$d"; pfixed "$d"; ptest "$d/tests/test_calc.py" good
+mkdir "$d/some dir"; echo x >"$d/some dir/da ta.txt"
+pcase "a changed file with a space in its path" 0 PROVEN "$d" -- "test -f 'some dir/da ta.txt' && $T"
+d="$tmp/prove-x"; pfix "$d"; pfixed "$d"; ptest "$d/tests/test_calc.py" good
+printf '#!/bin/sh\nexit 0\n' >"$d/run.sh"; chmod +x "$d/run.sh"
+pcase "an executable script keeps its mode" 0 PROVEN "$d" -- "test -x run.sh && $T"
+
+d="$tmp/prove-wt"; pfix "$d"; pfixed "$d"; ptest "$d/tests/test_calc.py" good
+git -C "$d" worktree add -q --detach "$tmp/prove-wt-other" HEAD; mv "$tmp/prove-wt-other" "$tmp/prove-wt-moved"
+pin "$d" -- "$T" >/dev/null
+expect "prove: a stale worktree of the user keeps its entry" 1 "$(ls "$d/.git/worktrees" | grep -c .)"
+git -C "$d" worktree prune
+d="$tmp/prove-gone"; pfix "$d"; pfixed "$d"; ptest "$d/tests/test_calc.py" good
+pin "$d" -- "$T && rm -rf \"\$PWD\"" >/dev/null
+expect "prove: no entry of its own is left" 0 "$(ls "$d/.git/worktrees" 2>/dev/null | grep -c .)"
 
 echo "$((n - fail)) of $n verify cases passed"
 [ "$fail" -eq 0 ]

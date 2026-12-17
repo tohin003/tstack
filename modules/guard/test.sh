@@ -5,7 +5,7 @@
 # ask (exit 0, JSON on stdout) or refuse (exit 2). Every forbidden command line is data inside this
 # file; nothing is ever run. Touches nothing outside a temporary folder. Runs the whole suite under
 # python3 and, when it exists and differs, /usr/bin/python3. Exit 0 when every case passes.
-# The cases for --gemini and --agy (each tool's own input and answer format) are in dialect_suite.
+# The cases for --agy (Antigravity's own input and answer format) are in dialect_suite.
 #   sh ~/.agents/modules/guard/test.sh
 
 set -u
@@ -92,7 +92,7 @@ cp "$GP" "$tmp/broken2/guard.py"; printf '%s\n' '{"shared_branches":7,"refuse":"
 mkdir -p "$tmp/own/scripts/agent" && : >"$tmp/own/scripts/agent/guard-bash.py"
 mkdir -p "$tmp/rel" && git init -q -b main "$tmp/rel/sub"
 
-# ---- other agents' formats: --gemini (BeforeTool) and --agy (PreToolUse) ----
+# ---- other agents' formats: --agy (PreToolUse) ----
 
 # dpayload <flag> <shell|read|other> <value> <cwd> [dir_path]: the JSON that tool would send
 dpayload() {
@@ -100,26 +100,18 @@ dpayload() {
 import json, sys
 flag, kind, value, cwd = sys.argv[1:5]
 dir_path = sys.argv[5] if len(sys.argv) > 5 else ""
-if flag == "--gemini":
-    name = {"shell": "run_shell_command", "read": "read_file", "other": "glob"}[kind]
-    inp = {"command": value} if kind == "shell" else {"file_path": value} if kind == "read" else {"pattern": value}
-    if dir_path:
-        inp["dir_path"] = dir_path
-    d = {"hook_event_name": "BeforeTool", "tool_name": name, "tool_input": inp, "cwd": cwd}
-else:
-    name = {"shell": "run_command", "read": "read_file", "other": "grep_search"}[kind]
-    arg = {"shell": "CommandLine", "read": "Path", "other": "Query"}[kind]
-    args = {arg: value}
-    if dir_path:
-        args["Cwd"] = dir_path
-    d = {"hookEventName": "PreToolUse", "toolCall": {"id": "t1", "name": name, "args": args}, "cwd": cwd}
+name = {"shell": "run_command", "read": "read_file", "other": "grep_search"}[kind]
+arg = {"shell": "CommandLine", "read": "Path", "other": "Query"}[kind]
+args = {arg: value}
+if dir_path:
+    args["Cwd"] = dir_path
+d = {"hookEventName": "PreToolUse", "toolCall": {"id": "t1", "name": name, "args": args}, "cwd": cwd}
 print(json.dumps(d))' "$@"
 }
 
 # dguard <flag> <allow|ask|refuse> <shell|read|other> <value> [cwd] [dir_path]
-# dir_path is --gemini's tool_input.dir_path or --agy's toolCall.args.Cwd.
-# Verdict as the tool reads it: --gemini refuses with exit 2 and asks with {"decision":"ask"};
-# --agy always exits 0 and answers {"decision":"deny"} or {"decision":"force_ask"}.
+# dir_path is --agy's toolCall.args.Cwd.
+# Verdict as the tool reads it: --agy always exits 0 and answers {"decision":"deny"} or {"decision":"force_ask"}.
 dguard() {
   local flag=$1 want=$2 got
   dpayload "$flag" "$3" "$4" "${5:-$tmp}" "${6:-}" | env CLAUDE_PROJECT_DIR= HOME="$GHOME" "$PY" "$GP" "$flag" >"$tmp/out" 2>"$tmp/err"
@@ -142,7 +134,7 @@ jshape() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit
 
 dialect_suite() {
   local f
-  for f in --gemini --agy; do
+  for f in --agy; do
     dguard $f refuse shell 'git push --force origin main'
     dguard $f refuse shell 'cd infra && git push -f origin master'
     dguard $f ask shell 'terraform apply'
@@ -187,25 +179,6 @@ dialect_suite() {
     dpayload $f shell 'git push -f origin main' "$tmp" | "$PY" "$GP" --nonsense $f >"$tmp/out" 2>"$tmp/err"
     ok "$f: an unknown flag next to it changes nothing" "[ -s $tmp/out ] || [ -s $tmp/err ]"
   done
-
-  # --gemini: exit 2 with the reason on stderr; an ask is exit 0 with decision and systemMessage
-  dpayload --gemini shell 'git push -f origin main' "$tmp" | "$PY" "$GP" --gemini >"$tmp/out" 2>"$tmp/err"
-  ok "--gemini refusal: exit 2, one stderr line naming the agreement, no stdout" \
-    "[ $? -eq 2 ] && grep -q 'agreement/AGENTS.md' $tmp/err && grep -q 'tell the user' $tmp/err && [ \$(wc -l <$tmp/err) -eq 1 ] && [ ! -s $tmp/out ]"
-  dpayload --gemini shell 'terraform apply' "$tmp" | "$PY" "$GP" --gemini >"$tmp/out" 2>"$tmp/err"
-  ok "--gemini ask: exit 0, exactly decision and systemMessage" \
-    "[ $? -eq 0 ] && [ ! -s $tmp/err ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert sorted(d)==[\"decision\",\"systemMessage\"] and d[\"decision\"]==\"ask\" and \"terraform apply\" in d[\"systemMessage\"]' $tmp/out"
-  dguard --gemini refuse read .env
-  ok "--gemini secret read refusal names rule 1 and says reading" "grep -q 'rule 1 ' $tmp/err && grep -q 'reading the secret file' $tmp/err"
-  # dir_path is the folder the command is checked in
-  dguard --gemini refuse shell 'git push --force' "$tmp/onfeat" "$tmp/onmain"
-  dguard --gemini allow shell 'git push --force' "$tmp/onmain" "$tmp/onfeat"
-  dguard --gemini refuse shell 'tofu plan' "$tmp" "$tmp/proj"
-  dguard --gemini allow shell 'tofu plan' "$tmp/proj" "$tmp/plain"
-  dguard --gemini refuse shell 'cat .env' "$tmp" "$tmp/plain"
-  dguard --gemini allow shell 'git push --force' "$tmp" "$tmp/own"
-  dguard --gemini refuse shell 'git push --force' "$tmp/onfeat" "$tmp/onmain"
-  dguard --gemini refuse shell 'git push --force' "$tmp/rel" sub
 
   # Antigravity runs the hook from another folder and sends the command's folder as args.Cwd
   dguard --agy refuse shell 'tofu plan' "$tmp" "$tmp/proj"
